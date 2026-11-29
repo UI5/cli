@@ -37,10 +37,10 @@
 		"download-packages": "./scripts/downloadPackages.sh"
 	},
 	"devDependencies": {
-		"@apidevtools/json-schema-ref-parser": "^16.0.8",
+		"@apidevtools/json-schema-ref-parser": "^16.1.1",
 		"@tailwindcss/vite": "^4.3.5",
-		"@types/node": "^26.6.6",
-		"autoprefixer": "^10.6.2",
+		"@types/node": "^26.6.11",
+		"autoprefixer": "^10.7.0",
 		"cssnano": "^9.9.0",
 		"handlebars": "^4.7.10",
 		"jsdoc": "^4.0.5",
@@ -49,6 +49,6 @@
 		"tailwindcss": "^4.2.2",
 		"traverse": "^0.6.14",
 		"vitepress": "^1.6.4",
-		"vue": "^3.5.45"
+		"vue": "^3.5.46"
 	}
 }
