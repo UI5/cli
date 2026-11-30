@@ -6,11 +6,7 @@ on:
         branches: [main]
     workflow_dispatch:
 
-# Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
-permissions:
-    contents: write
-    pages: write
-    id-token: write
+permissions: {}
 
 # Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
 # However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
@@ -21,13 +17,16 @@ concurrency:
 jobs:
     # Build job
     deploy-docs:
+        # This job pushes gh-pages and does not perform an OIDC Pages deployment.
+        permissions:
+          contents: write
+          pages: write
         runs-on: ubuntu-24.04
         env:
             DOC_VERSION: v5 # The directory in gh-pages where the documentation would be deployed
             DOC_ALIAS: next # Change this to update the alias route. Note: Check the old alias when changing this!
             GIT_COMMITTER_NAME: "OpenUI5 Bot"
             GIT_COMMITTER_EMAIL: "openui5@sap.com"
-            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
             REPO_NAME: ${{ github.event.repository.name }}
         steps:
             - name: Checkout
@@ -70,6 +69,7 @@ jobs:
             - name: Checkout gh-pages
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
+                  persist-credentials: false
                   ref: gh-pages
                   path: gh-pages
             - name: Copy the additional resources to gh-pages
@@ -90,8 +90,12 @@ jobs:
                   # Custom 404 page
                   cp internal/documentation/scripts/resources/custom404.html ./gh-pages/404.html
             - name: Publish Docs
+              # Keep authenticated Git credentials scoped to this publishing step.
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
                   cd ./gh-pages
+                  gh auth setup-git
                   git config --local user.email $GIT_COMMITTER_EMAIL
                   git config --local user.name $GIT_COMMITTER_NAME
                   git add .
