@@ -72,7 +72,7 @@
 		"graceful-fs": "^4.2.12",
 		"js-yaml": "^5.5.0",
 		"lockfile": "^1.0.4",
-		"make-fetch-happen": "^16.0.1",
+		"make-fetch-happen": "^16.0.2",
 		"micromatch": "^4.0.8",
 		"node-stream-zip": "^1.16.0",
 		"pacote": "^22.0.1",

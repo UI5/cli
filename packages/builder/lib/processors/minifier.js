@@ -254,6 +254,9 @@ export default async function({
 						// Provide source map to terser as "input source map"
 						sourceMapOptions.content = sourceMapContent;
 					}
+					// terser >= 5.51.3 no longer includes sourcesContent by default when an input
+					// source map is provided — explicitly opt in to retain the original source content
+					sourceMapOptions.includeSources = true;
 
 					// Use the original source map for the debug variant of the resource
 					// First update the file reference within the source map
