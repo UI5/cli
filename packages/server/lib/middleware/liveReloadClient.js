@@ -1,6 +1,6 @@
 import {readFile} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
-import etag from "etag";
+import {etag} from "etag";
 import {CLIENT_SCRIPT_PATH, WS_PATH} from "../liveReload/constants.js";
 import isFresh from "./helper/isFresh.js";
 
