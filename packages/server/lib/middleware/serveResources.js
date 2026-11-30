@@ -1,4 +1,4 @@
-import etag from "etag";
+import {etag} from "etag";
 import {INJECT_SCRIPT_TAG} from "../liveReload/constants.js";
 import {injectHead} from "./helper/injectHtml.js";
 import isFresh from "./helper/isFresh.js";

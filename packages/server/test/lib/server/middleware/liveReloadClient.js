@@ -1,6 +1,6 @@
 import test from "ava";
 import sinon from "sinon";
-import etag from "etag";
+import {etag} from "etag";
 import {readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import createLiveReloadClient from "../../../../lib/middleware/liveReloadClient.js";

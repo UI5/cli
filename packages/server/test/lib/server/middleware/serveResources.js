@@ -1,6 +1,6 @@
 import test from "ava";
 import sinon from "sinon";
-import etag from "etag";
+import {etag} from "etag";
 import esmock from "esmock";
 import serveResourcesMiddleware from "../../../../lib/middleware/serveResources.js";
 import {INJECT_SCRIPT_TAG} from "../../../../lib/liveReload/constants.js";
