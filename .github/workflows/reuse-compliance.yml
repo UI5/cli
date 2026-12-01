@@ -30,6 +30,8 @@ jobs:
 
     # Check each package if compliance is correctly set up.
     # Each one of these packages would be published separately.
+      with:
+        persist-credentials: false
     - name: Execute REUSE Compliance Check for ${{ matrix.package }}
       uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0
       with:
@@ -43,6 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     
     - name: REUSE check for full repository
       uses: fsfe/reuse-action@676e2d560c9a403aa252096d99fcab3e1132b0f5 # v6.0.0

@@ -3,11 +3,13 @@ on:
   schedule:
     - cron: '00 20 * * *'
 
-permissions:
-  issues: write
+permissions: {}
 
 jobs:
   stale:
+    permissions:
+      issues: write
+      pull-requests: write # Required for the configured stale PR handling.
     name: Flag and close stale issues
     runs-on: ubuntu-latest
     steps:

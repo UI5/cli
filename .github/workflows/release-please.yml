@@ -25,11 +25,14 @@ jobs:
       releases_created: ${{ steps.release.outputs.releases_created }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Node.js LTS
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-         node-version: 24.x
+          package-manager-cache: false
+          node-version: 24.x
 
       - name: Run Release Please to update PRs and create releases
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
@@ -41,6 +44,7 @@ jobs:
         if: ${{ steps.release.outputs.pr }}
         run: |
           set -ex
+          gh auth setup-git
           gh pr checkout ${{ fromJson(steps.release.outputs.pr).number }}
 
           # Update peer dependency: Release Please doesn't handle circular peerDependencies
@@ -82,10 +86,13 @@ jobs:
         package: [logger, fs, builder, server, project]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Node.js LTS
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: 24.x
 
       - name: Install dependencies
@@ -106,7 +113,7 @@ jobs:
     # `always()` is required so this job is not auto-skipped when the upstream jobs are skipped
     # on the manual path.
     if: |
-      always() && (
+      always() && !cancelled() && github.ref == 'refs/heads/main' && (
         (
           github.event_name == 'push'
           && needs.release-please.outputs.releases_created == 'true'
@@ -122,10 +129,13 @@ jobs:
     environment: npmjs:ui5-cli-mono
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Node.js LTS
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: 24.x
 
       - name: Install dependencies
