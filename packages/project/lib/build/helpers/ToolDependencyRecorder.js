@@ -1,4 +1,5 @@
 import module from "node:module";
+import {AsyncLocalStorage} from "node:async_hooks";
 import {fileURLToPath} from "node:url";
 import {getLogger} from "@ui5/logger";
 const log = getLogger("build:helpers:ToolDependencyRecorder");
@@ -12,26 +13,32 @@ const log = getLogger("build:helpers:ToolDependencyRecorder");
  * files a task resolves during execution via {@link module.registerHooks}, so their content can be
  * folded into the stage signature.
  *
- * The hook is installed once per thread and is a no-op unless a capture is active. {@link startCapture}
- * opens a window around a task's execution; {@link stopCapture} returns the resolved tool files observed
- * in that window. `resolve` fires on every ESM `import` (including a dynamic `import()` of an
- * already-cached module) and on the first `require` of a CJS module. It does NOT fire on a `require` of an
- * already-cached CJS module: Node's CJS loader returns the cached export before consulting the hook. So a
- * tool a capture window must observe has to be loaded for the first time inside that window, or reached via
- * `import()` which re-fires regardless of cache state.
+ * The hook is installed once per thread and is a no-op outside a capture. {@link runWithCapture} runs a
+ * task's (or step's, or module load's) work inside a capture scope held in an {@link AsyncLocalStorage}; the
+ * hook attributes each resolution to the scope it, or an async continuation of it, runs in, so resolutions
+ * from unrelated async work are ignored (a host program that invokes the build API and imports its own
+ * modules concurrently does not pollute a task's set). {@link endCapture} returns the tool files observed in
+ * the scope. `resolve` fires on every ESM `import` (including a dynamic `import()` of an already-cached
+ * module) and on the first `require` of a CJS module. It does NOT fire on a `require` of an already-cached
+ * CJS module: Node's CJS loader returns the cached export before consulting the hook. So a tool a capture
+ * must observe has to be loaded for the first time inside the scope, or reached via `import()` which
+ * re-fires regardless of cache state.
  *
- * One capture is active at a time: {@link startCapture} assumes captures nest (no concurrent-task
- * attribution), which holds because task and project execution are serialized. A package-name filter
- * ({@link isToolFile}) excludes the UI5 tooling packages. The hook is per-realm, so a tool loaded in a
- * worker thread is not observed here; the worker dispatch resolves such a tool's entry on the main thread,
- * within the capture window, so it is recorded at version level (entry + `package.json`).
+ * Scopes nest via the AsyncLocalStorage (an inner scope shadows the outer while it runs); the module-load
+ * capture is plan-time and separate from the per-stage execution scope, and the shipped executor runs tasks
+ * and projects serially, so scopes never overlap in practice. A package-name filter ({@link isToolFile})
+ * excludes the UI5 tooling packages. The hook is per-realm, so a tool loaded in a worker thread is not
+ * observed here; the worker dispatch resolves such a tool's entry on the main thread, within the scope, so
+ * it is recorded at version level (entry + `package.json`).
  *
  * @module @ui5/project/build/helpers/ToolDependencyRecorder
  */
 
 let hookInstalled = false;
-// The Set collecting resolved file: URLs while a capture is active, or null when not capturing.
-let activeCapture = null;
+// The capture Set for the scope currently running, held by async context: a resolution is attributed to the
+// task (or step, or module load) whose runWithCapture scope it, or an async continuation of it, runs in.
+// Outside any scope getStore() is undefined, so a resolution from unrelated async work is ignored.
+const captureStore = new AsyncLocalStorage();
 
 // UI5 tooling packages whose versions are already folded into the build signature (a change inside one
 // ships as a release that bumps its version and invalidates the cache), or that cannot affect build output
@@ -52,8 +59,9 @@ function ensureHookInstalled() {
 		resolve(specifier, context, nextResolve) {
 			const result = nextResolve(specifier, context);
 			// Only file: resolutions are tool candidates; node: builtins and other schemes are skipped.
-			if (activeCapture && typeof result?.url === "string" && result.url.startsWith("file:")) {
-				activeCapture.add(result.url);
+			const capture = captureStore.getStore();
+			if (capture && typeof result?.url === "string" && result.url.startsWith("file:")) {
+				capture.add(result.url);
 			}
 			return result;
 		},
@@ -107,17 +115,29 @@ export function isToolFile(fileUrl) {
 }
 
 /**
- * Opens a capture window. Resolutions until the matching {@link stopCapture} are recorded.
+ * Begins a capture. Returns a capture object: run the work to observe inside it with {@link runWithCapture},
+ * then finalize it with {@link endCapture}.
  *
  * @public
- * @returns {object} An opaque handle to pass to {@link stopCapture}
+ * @returns {Set<string>} An opaque capture object to pass to {@link runWithCapture} and {@link endCapture}
  */
-export function startCapture() {
+export function beginCapture() {
 	ensureHookInstalled();
-	const previous = activeCapture;
-	const capture = new Set();
-	activeCapture = capture;
-	return {previous, capture};
+	return new Set();
+}
+
+/**
+ * Runs `fn` within `capture`: every module resolution `fn` triggers, directly or in an async continuation,
+ * is attributed to `capture`. Resolutions from async work outside this scope are not. Returns `fn`'s return
+ * value (await it if `fn` is async), so observation covers the whole of `fn`'s execution.
+ *
+ * @public
+ * @param {Set<string>} capture The capture object from {@link beginCapture}
+ * @param {Function} fn The work to observe
+ * @returns {*} `fn`'s return value
+ */
+export function runWithCapture(capture, fn) {
+	return captureStore.run(capture, fn);
 }
 
 /**
@@ -147,17 +167,16 @@ function packageJsonUrlOf(fileUrl) {
 }
 
 /**
- * Closes a capture window and returns the tool files observed in it, as absolute paths. Each tracked
- * package's `package.json` is folded in alongside the observed files (see {@link packageJsonUrlOf}).
+ * Finalizes a capture and returns the tool files observed in it, as absolute paths. Each tracked package's
+ * `package.json` is folded in alongside the observed files (see {@link packageJsonUrlOf}).
  *
  * @public
- * @param {object} handle The handle returned by {@link startCapture}
+ * @param {Set<string>} capture The capture object from {@link beginCapture}
  * @returns {string[]} Sorted absolute paths of the resolved tool files
  */
-export function stopCapture(handle) {
-	activeCapture = handle.previous;
+export function endCapture(capture) {
 	const files = new Set();
-	for (const url of handle.capture) {
+	for (const url of capture) {
 		if (!isToolFile(url)) {
 			continue;
 		}

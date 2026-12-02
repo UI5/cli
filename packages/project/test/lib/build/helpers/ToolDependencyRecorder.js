@@ -3,7 +3,7 @@ import {createRequire} from "node:module";
 import path from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {
-	startCapture, stopCapture, shareToolFiles, isToolFile,
+	beginCapture, runWithCapture, endCapture, shareToolFiles, isToolFile,
 } from "../../../../lib/build/helpers/ToolDependencyRecorder.js";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -26,33 +26,47 @@ const esmRefireToolUrl = pathToFileURL(path.join(nmDir, "esm-refire-tool", "inde
 // tests do not touch it, so it is not already cached by the time that test runs).
 const requireNestedInner = createRequire(path.join(nmDir, "nested-inner-tool", "index.js"));
 
-test.serial("stopCapture folds each tracked package's package.json into the set", (t) => {
-	const handle = startCapture();
-	requireFromStubTool("stub-tool");
-	const files = stopCapture(handle);
+test.serial("endCapture folds each tracked package's package.json into the set", (t) => {
+	const capture = beginCapture();
+	runWithCapture(capture, () => requireFromStubTool("stub-tool"));
+	const files = endCapture(capture);
 
 	t.true(files.some((file) => file.endsWith(path.join("stub-tool", "index.js"))),
 		"captures the tool's loaded module file");
 	// The resolver reads package.json as metadata but the tool never imports it, so it is only in the set
-	// because stopCapture adds it explicitly. This is what makes a version-only
+	// because endCapture adds it explicitly. This is what makes a version-only
 	// bump observable.
 	t.true(files.some((file) => file.endsWith(path.join("stub-tool", "package.json"))),
 		"folds the tool package's package.json into the set even though it is not imported");
 });
 
-test.serial("stopCapture records a resolve-only lookup and folds the package.json (the jsdoc path)", (t) => {
+test.serial("endCapture records a resolve-only lookup and folds the package.json (the jsdoc path)", (t) => {
 	// jsdoc has no dedicated tracking: generateJsdoc resolves jsdoc's entry on the main thread with
 	// import.meta.resolve, which resolves without loading the module. That resolve must still fire the hook
 	// and be captured, and the recorder must fold in the package's package.json so a jsdoc version bump moves
 	// the stage's digest. Uses jsdoc's real entry, the exact specifier generateJsdoc resolves.
-	const handle = startCapture();
-	import.meta.resolve("jsdoc/jsdoc.js");
-	const files = stopCapture(handle);
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		import.meta.resolve("jsdoc/jsdoc.js");
+	});
+	const files = endCapture(capture);
 
 	t.true(files.some((file) => file.endsWith(path.join("jsdoc", "jsdoc.js"))),
 		"a resolve-only lookup (no module load) is captured");
 	t.true(files.some((file) => file.endsWith(path.join("jsdoc", "package.json"))),
 		"the package's package.json is folded in, so a jsdoc version bump is observed");
+});
+
+test.serial("a resolution outside any capture scope is not recorded", (t) => {
+	// A resolution that runs outside runWithCapture (as a host program's concurrent import would) has no
+	// active scope, so getStore() is undefined and the hook ignores it. This is what lets the recorder
+	// associate resolutions with the task and drop unrelated ones. import.meta.resolve re-fires the hook on
+	// every call, so this is a genuine resolution that simply happens outside the scope.
+	const capture = beginCapture();
+	import.meta.resolve("jsdoc/jsdoc.js");
+	const files = endCapture(capture);
+
+	t.deepEqual(files, [], "a resolution fired outside the capture scope is not attributed to it");
 });
 
 test("shareToolFiles memoizes a non-empty set and recalls it for a blind capture", (t) => {
@@ -138,64 +152,63 @@ test.serial("a cold require is captured, a warm require of the same module is no
 		// import(). This precondition is why the recorder is sound for the shipped tasks;
 		// pinning it here makes a regression (e.g. a loader change, or relying on a warm require) fail loudly.
 
-		// Cold require inside a window: the first resolution in this process fires the hook.
-		const cold = startCapture();
-		requireRefireTool("cjs-refire-tool");
-		const coldFiles = stopCapture(cold);
+		// Cold require inside a scope: the first resolution in this process fires the hook.
+		const cold = beginCapture();
+		runWithCapture(cold, () => requireRefireTool("cjs-refire-tool"));
+		const coldFiles = endCapture(cold);
 		t.true(coldFiles.some((f) => f.endsWith(path.join("cjs-refire-tool", "index.js"))),
 			"a cold require is captured");
 
-		// Warm require of the now-cached module inside a fresh window: the CJS loader short-circuits before
+		// Warm require of the now-cached module inside a fresh scope: the CJS loader short-circuits before
 		// the hook, so nothing is added.
-		const warm = startCapture();
-		requireRefireTool("cjs-refire-tool");
-		const warmFiles = stopCapture(warm);
+		const warm = beginCapture();
+		runWithCapture(warm, () => requireRefireTool("cjs-refire-tool"));
+		const warmFiles = endCapture(warm);
 		t.false(warmFiles.some((f) => f.endsWith(path.join("cjs-refire-tool", "index.js"))),
 			"a warm require of an already-cached CJS module is not captured");
 
-		// Dynamic import() re-fires even when the module is cached: capture it twice, both windows see it.
-		const esm1 = startCapture();
-		await import(esmRefireToolUrl);
-		const esm1Files = stopCapture(esm1);
+		// Dynamic import() re-fires even when the module is cached: capture it twice, both scopes see it.
+		const esm1 = beginCapture();
+		await runWithCapture(esm1, () => import(esmRefireToolUrl));
+		const esm1Files = endCapture(esm1);
 		t.true(esm1Files.some((f) => f.endsWith(path.join("esm-refire-tool", "index.js"))),
 			"a cold import() is captured");
 
-		const esm2 = startCapture();
-		await import(esmRefireToolUrl);
-		const esm2Files = stopCapture(esm2);
+		const esm2 = beginCapture();
+		await runWithCapture(esm2, () => import(esmRefireToolUrl));
+		const esm2Files = endCapture(esm2);
 		t.true(esm2Files.some((f) => f.endsWith(path.join("esm-refire-tool", "index.js"))),
 			"a second import() of the cached module still re-fires the hook and is captured");
 	});
 
-test.serial("nested (LIFO) captures attribute resolutions to the window that was open when each fired",
+test.serial("nested capture scopes attribute resolutions to the scope running when each fired",
 	async (t) => {
-		// Only one capture is active at a time, tracked by a previous-pointer stack (startCapture saves the
-		// prior active capture, stopCapture restores it). This is correct as long as captures nest strictly:
-		// an inner window opens and closes entirely within an outer one. TaskRunner and ProjectBuilder run
-		// tasks and projects serially, so the shipped executor only ever nests, never overlaps. This test
-		// pins the nesting contract; the serial-execution assumption it rests on is a latent
-		// hazard (parallelizing execution would overlap windows and misattribute, and would
-		// need AsyncLocalStorage). A resolution fired inside the inner window must land in the inner set, and
-		// one fired after the inner closes must land back in the outer set.
+		// Scopes are held in an AsyncLocalStorage, so they nest: an inner scope shadows the outer while it
+		// runs, and the hook attributes each resolution to whichever scope was active when it fired. A
+		// resolution fired inside the inner scope lands in the inner set; one fired in the outer scope, before
+		// the inner opens, lands in the outer set. (Concurrency, two sibling scopes open at once, is covered at
+		// the Node level by the ALS propagation spike; a resolution outside any scope is covered above.)
 
-		const outer = startCapture();
-		// Resolution #1 fires while only the outer window is open -> belongs to outer.
-		await import(esmRefireToolUrl);
+		let innerFiles;
+		const outer = beginCapture();
+		await runWithCapture(outer, async () => {
+			// Resolution #1 fires while only the outer scope is active -> belongs to outer.
+			await import(esmRefireToolUrl);
 
-		const inner = startCapture();
-		// Resolution #2 fires while the inner window is open -> belongs to inner, not outer. A dedicated cold
-		// CJS module, so its require fires the hook here (a warm require would capture nothing).
-		requireNestedInner("nested-inner-tool");
-		const innerFiles = stopCapture(inner);
-
-		const outerFiles = stopCapture(outer);
+			const inner = beginCapture();
+			// Resolution #2 fires while the inner scope is active -> belongs to inner, not outer. A dedicated
+			// cold CJS module, so its require fires the hook here (a warm require would capture nothing).
+			runWithCapture(inner, () => requireNestedInner("nested-inner-tool"));
+			innerFiles = endCapture(inner);
+		});
+		const outerFiles = endCapture(outer);
 
 		t.true(innerFiles.some((f) => f.endsWith(path.join("nested-inner-tool", "index.js"))),
-			"the inner window captures the resolution fired while it was open");
+			"the inner scope captures the resolution fired while it was active");
 		t.false(innerFiles.some((f) => f.endsWith(path.join("esm-refire-tool", "index.js"))),
-			"the inner window does not capture a resolution fired before it opened");
+			"the inner scope does not capture a resolution fired before it opened");
 		t.true(outerFiles.some((f) => f.endsWith(path.join("esm-refire-tool", "index.js"))),
-			"the outer window captures its own resolution, restored after the inner window closed");
+			"the outer scope captures its own resolution");
 		t.false(outerFiles.some((f) => f.endsWith(path.join("nested-inner-tool", "index.js"))),
-			"the outer window does not absorb the inner window's resolution");
+			"the outer scope does not absorb the inner scope's resolution");
 	});

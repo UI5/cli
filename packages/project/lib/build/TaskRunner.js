@@ -404,16 +404,16 @@ class TaskRunner {
 				this._taskStart = performance.now();
 				// Observe which external tool files the task loads during execution, so their content can
 				// be folded into the stage signature.
-				const toolCapture = toolDependencyRecorder.startCapture();
+				const toolCapture = toolDependencyRecorder.beginCapture();
 				let toolFiles;
 				try {
-					await taskBody(params);
+					await toolDependencyRecorder.runWithCapture(toolCapture, () => taskBody(params));
 				} finally {
 					// Share the execution-window capture across projects (blind on a later
 					// project once the module is cached), keyed by stage id. The load-time set is shared at its
 					// own capture site (TaskDefinitions) and unioned in here, so it cannot mask a blind window.
 					const windowTools = toolDependencyRecorder.shareToolFiles(`${taskName}\0`,
-						toolDependencyRecorder.stopCapture(toolCapture));
+						toolDependencyRecorder.endCapture(toolCapture));
 					toolFiles = [...new Set([...windowTools, ...(taskDef.loadTimeToolFiles ?? [])])].sort();
 				}
 				if (this._log.isLevelEnabled("perf")) {
@@ -736,17 +736,17 @@ class TaskRunner {
 			// extension module was loaded). A tool that only runs in a worker thread is resolved on the main
 			// thread via import.meta.resolve inside the execution window, so the main-thread hook records it
 			// without the worker reporting back.
-			const toolCapture = toolDependencyRecorder.startCapture();
+			const toolCapture = toolDependencyRecorder.beginCapture();
 			let toolFiles;
 			try {
-				await taskFunction(params);
+				await toolDependencyRecorder.runWithCapture(toolCapture, () => taskFunction(params));
 			} finally {
 				// Share the execution-window capture across projects, keyed by stage id.
 				// The custom task's load-time set rides its shared extension instance (present on every
 				// project), so it is unioned in here rather than through the memo, where a non-empty value
 				// would otherwise mask a blind window capture and drop a step-loaded tool.
 				const windowTools = toolDependencyRecorder.shareToolFiles(`${taskName}\0`,
-					toolDependencyRecorder.stopCapture(toolCapture));
+					toolDependencyRecorder.endCapture(toolCapture));
 				toolFiles = [...new Set([...windowTools, ...task.getLoadTimeToolDependencies()])].sort();
 			}
 

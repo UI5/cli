@@ -591,13 +591,13 @@ export default class StepRunner {
 			// that only runs in a worker thread is resolved on the main thread via import.meta.resolve inside
 			// this same window (see minifier.js, buildThemes.js), so the main-thread hook records it without
 			// the worker reporting back.
-			const toolCapture = toolDependencyRecorder.startCapture();
+			const toolCapture = toolDependencyRecorder.beginCapture();
 			let runGroupResult;
 			let toolFiles;
 			try {
-				runGroupResult = await this.#runGroup(
+				runGroupResult = await toolDependencyRecorder.runWithCapture(toolCapture, () => this.#runGroup(
 					step.name, entries, options, callback,
-					{needs, needsSignatures, cacheInfo, previous, ctx, isScalar});
+					{needs, needsSignatures, cacheInfo, previous, ctx, isScalar}));
 			} finally {
 				// The execution-window capture (in-process tools loaded in a step body, and the worker tools
 				// resolved on the main thread) is blind on a later project of a `ui5 build --all` run once the
@@ -607,7 +607,7 @@ export default class StepRunner {
 				// site (TaskDefinitions / Task) and unioned in here.
 				const windowTools = toolDependencyRecorder.shareToolFiles(
 					`${this.#taskName}\0${step.name}`,
-					toolDependencyRecorder.stopCapture(toolCapture));
+					toolDependencyRecorder.endCapture(toolCapture));
 				toolFiles = [...new Set([...windowTools, ...this.#loadTimeToolFiles])].sort();
 			}
 			const {results, invocationData, freshInvocationData} = runGroupResult;

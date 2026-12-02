@@ -165,12 +165,14 @@ class Task extends Extension {
 			// so a custom task's dependencies are tracked even though they load before the per-stage
 			// execution window. This memoized import is the module's only load, so it is the one chance to
 			// observe it.
-			const capture = toolDependencyRecorder.startCapture();
-			this._modulePromise = import(pathToFileURL(taskPath).href);
+			const capture = toolDependencyRecorder.beginCapture();
+			// Initiate the import inside the capture scope so its resolutions are attributed to this capture.
+			this._modulePromise = toolDependencyRecorder.runWithCapture(
+				capture, () => import(pathToFileURL(taskPath).href));
 			try {
 				await this._modulePromise;
 			} finally {
-				this._loadTimeToolFiles = toolDependencyRecorder.stopCapture(capture);
+				this._loadTimeToolFiles = toolDependencyRecorder.endCapture(capture);
 			}
 		}
 		return this._modulePromise;

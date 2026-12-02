@@ -107,10 +107,11 @@ export default class TaskDefinitions {
 				// them; the runner folds this set into the task's stage signature instead (via
 				// taskDef.loadTimeToolFiles). A build with no new @ui5/builder release that bumps such a tool
 				// then moves the signature rather than serving stale output.
-				const capture = toolDependencyRecorder.startCapture();
+				const capture = toolDependencyRecorder.beginCapture();
 				let factory;
 				try {
-					({task: factory} = await this.#taskRepository.getTask(taskName));
+					({task: factory} = await toolDependencyRecorder.runWithCapture(
+						capture, () => this.#taskRepository.getTask(taskName)));
 				} finally {
 					// Share the captured set across projects: a later project of a `ui5 build --all` run resolves
 					// the same descriptor with the module already cached, so its own capture is blind. Keyed by
@@ -118,7 +119,7 @@ export default class TaskDefinitions {
 					// execution-window capture), so a non-empty set from one capture source never masks a blind
 					// one in the other.
 					taskDef.loadTimeToolFiles = toolDependencyRecorder.shareToolFiles(
-						`module-load:${taskName}`, toolDependencyRecorder.stopCapture(capture));
+						`module-load:${taskName}`, toolDependencyRecorder.endCapture(capture));
 				}
 				const descriptor = await factory(taskDef.options);
 				validateDescriptor(descriptor, {taskName});
