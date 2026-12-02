@@ -1,6 +1,7 @@
 import {getLogger} from "@ui5/logger";
 import crypto from "node:crypto";
-import fs from "node:fs";
+import fs from "node:fs/promises";
+import {isDeepStrictEqual} from "node:util";
 import ResourceRequestManager from "./ResourceRequestManager.js";
 import TaskInputSet from "./index/TaskInputSet.js";
 import {createStageSignature} from "./stageSignature.js";
@@ -15,11 +16,6 @@ const EMPTY_ROOT_SIGNATURE = crypto.createHash("sha256").update("").digest("hex"
 // sha256 digest of an empty input. Returned as a stable constant so every tool-free stage (the common
 // case) folds the same value and existing cache behavior is unperturbed.
 const EMPTY_TOOLCONTENT_SIGNATURE = crypto.createHash("sha256").update("").digest("hex");
-
-// Fan-out width for statToolFiles (the record-path reuse check in recordToolFiles). Bounded so a large tool
-// tree does not open an unbounded number of concurrent stat calls; stat holds no descriptor open, so a
-// modest width is safe.
-const STAT_CONCURRENCY = 32;
 
 // Content-hashes a set of tool files into one digest and captures each file's [mtimeMs, size, inode] for
 // the record-path reuse check (recordToolFiles). Full-refresh, like root: the whole set is hashed (no
@@ -40,7 +36,7 @@ async function computeToolContent(paths) {
 		hash.update(filePath);
 		hash.update("\0");
 		try {
-			hash.update(await fs.promises.readFile(filePath));
+			hash.update(await fs.readFile(filePath));
 		} catch {
 			hash.update("<missing>");
 		}
@@ -55,7 +51,7 @@ async function computeToolContent(paths) {
 // counts as changed and forces a recompute.
 async function statToolFile(filePath) {
 	try {
-		const {mtimeMs, size, ino} = await fs.promises.stat(filePath);
+		const {mtimeMs, size, ino} = await fs.stat(filePath);
 		return [mtimeMs, size, ino];
 	} catch {
 		return null;
@@ -64,21 +60,12 @@ async function statToolFile(filePath) {
 
 // Stats a set of tool files into a path -> [mtimeMs, size, inode] | null map, without reading their bytes.
 // Used by the record-path reuse check (recordToolFiles) to skip a recompute when a re-executing stage's
-// tool set is unchanged. Runs with bounded concurrency: stat holds no file descriptor open, so a fixed-width
-// fan-out stays well under the open-file limit while removing the per-file serialization a large tool tree
-// (jsdoc's hundreds of files) would otherwise pay.
+// tool set is unchanged. stat holds no file descriptor open, so the files are statted in parallel.
 async function statToolFiles(paths) {
 	const stats = Object.create(null);
-	const sorted = [...paths].sort();
-	const width = Math.min(STAT_CONCURRENCY, sorted.length);
-	let next = 0;
-	async function worker() {
-		while (next < sorted.length) {
-			const filePath = sorted[next++];
-			stats[filePath] = await statToolFile(filePath);
-		}
-	}
-	await Promise.all(Array.from({length: width}, worker));
+	await Promise.all([...paths].sort().map(async (filePath) => {
+		stats[filePath] = await statToolFile(filePath);
+	}));
 	return stats;
 }
 
@@ -87,7 +74,7 @@ async function statToolFiles(paths) {
 // HashTree's isResourceUnchanged signals, a size, inode, or mtime difference falls to the content tier. The
 // inode check is the soundness anchor: every realistic tool change (npm install/ci, patch-package, a
 // relinked file:) replaces the file and moves its inode, so it re-hashes; mtime catches an in-place edit.
-function toolStatsUnchanged(current, baseline) {
+function toolStatsMatch(current, baseline) {
 	const currentPaths = Object.keys(current);
 	const baselinePaths = Object.keys(baseline);
 	if (currentPaths.length === 0 || currentPaths.length !== baselinePaths.length) {
@@ -96,7 +83,9 @@ function toolStatsUnchanged(current, baseline) {
 	for (const filePath of currentPaths) {
 		const now = current[filePath];
 		const was = baseline[filePath];
-		if (!now || !was || now[0] !== was[0] || now[1] !== was[1] || now[2] !== was[2]) {
+		// A null (a file that could not be statted) on either side never matches, so a missing file always
+		// forces a recompute.
+		if (!now || !was || !isDeepStrictEqual(now, was)) {
 			return false;
 		}
 	}
@@ -425,29 +414,20 @@ export default class BuildStageCache {
 			return;
 		}
 		const merged = [...new Set([...this.#toolPaths, ...captured])].sort();
-		const grew = merged.join("\0") !== this.#toolPaths.join("\0");
+		// merged is the deduped union of the prior set and this capture, so it can only grow or stay equal.
+		// Comparing membership sizes (not a sorted join) is independent of the prior array's order and
+		// duplicates: a larger union means new files entered.
+		const grew = merged.length > new Set(this.#toolPaths).size;
 		this.#toolPaths = merged;
-		if (grew) {
-			// New files entered the set, so the digest and baseline must be recomputed over the whole set.
+		// Recompute the digest and baseline when the set grew, or when a stat moved on an otherwise-unchanged
+		// set (a re-executing stage re-recording the same tools whose content changed in-session). The `||`
+		// short-circuits the stat pass when the set grew, since a grown set is recomputed regardless.
+		if (grew || !toolStatsMatch(await statToolFiles(this.#toolPaths), this.#toolStats)) {
 			this.#toolSetModified = true;
 			const {signature, stats} = await computeToolContent(this.#toolPaths);
 			this.#toolContentSignature = signature;
 			this.#toolStats = stats;
-			return;
 		}
-		// Set unchanged (a re-executing stage re-recording the same tools). Reuse the warm stat tier so an
-		// unchanged tool tree is not re-read on the hot build path: if every file's [mtimeMs, size, inode]
-		// still matches the baseline, the content cannot have changed, so keep the digest and the files are
-		// not read. Mirrors refreshToolContentSignature.
-		if (toolStatsUnchanged(await statToolFiles(this.#toolPaths), this.#toolStats)) {
-			return;
-		}
-		// A stat moved (or no baseline yet), so re-read and refresh both the digest and the baseline; mark
-		// for persistence so the refreshed baseline reaches disk (see refreshToolContentSignature).
-		const {signature, stats} = await computeToolContent(this.#toolPaths);
-		this.#toolContentSignature = signature;
-		this.#toolStats = stats;
-		this.#toolSetModified = true;
 	}
 
 	/**
@@ -471,7 +451,7 @@ export default class BuildStageCache {
 	 * @returns {Promise<void>}
 	 */
 	async refreshToolContentSignature() {
-		if (this.#toolPaths.length === 0) {
+		if (!this.hasToolContent()) {
 			this.#toolContentSignature = EMPTY_TOOLCONTENT_SIGNATURE;
 			this.#toolStats = Object.create(null);
 			return;
