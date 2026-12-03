@@ -6,7 +6,13 @@ on:
         branches: [main]
     workflow_dispatch:
 
-permissions: {}
+# The build job only reads the repository; deployment runs through the github-pages
+# environment with pages/id-token. Read-only contents means this workflow cannot create
+# GitHub Releases or push to any branch.
+permissions:
+    contents: read
+    pages: write
+    id-token: write
 
 # Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
 # However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
@@ -15,18 +21,12 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
-    # Build job
-    deploy-docs:
-        # This job pushes gh-pages and does not perform an OIDC Pages deployment.
-        permissions:
-          contents: write
-          pages: write
+    # Build the full gh-pages tree and upload it as a Pages artifact.
+    build:
         runs-on: ubuntu-24.04
         env:
             DOC_VERSION: v5 # The directory in gh-pages where the documentation would be deployed
             DOC_ALIAS: next # Change this to update the alias route. Note: Check the old alias when changing this!
-            GIT_COMMITTER_NAME: "OpenUI5 Bot"
-            GIT_COMMITTER_EMAIL: "openui5@sap.com"
             REPO_NAME: ${{ github.event.repository.name }}
         steps:
             - name: Checkout
@@ -43,8 +43,6 @@ jobs:
               uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
             - name: Install dependencies
               run: npm ci
-            - name: Fetch gh-pages branch
-              run: git fetch origin gh-pages --depth=1
             - name: generate CLI doc
               working-directory: internal/documentation
               run: npm run generate-cli-doc
@@ -89,15 +87,22 @@ jobs:
 
                   # Custom 404 page
                   cp internal/documentation/scripts/resources/custom404.html ./gh-pages/404.html
-            - name: Publish Docs
-              # Keep authenticated Git credentials scoped to this publishing step.
-              env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-              run: |
-                  cd ./gh-pages
-                  gh auth setup-git
-                  git config --local user.email $GIT_COMMITTER_EMAIL
-                  git config --local user.name $GIT_COMMITTER_NAME
-                  git add .
-                  git commit -m "Updating supplemental resources for ${DOC_VERSION} documentation deployment"
-                  git push
+            - name: Upload Pages artifact
+              uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+              with:
+                  path: gh-pages
+
+    # Deploy the artifact through the github-pages environment.
+    deploy:
+        needs: build
+        runs-on: ubuntu-24.04
+        environment:
+            name: github-pages
+            url: ${{ steps.deployment.outputs.page_url }}
+        permissions:
+            pages: write
+            id-token: write
+        steps:
+            - name: Deploy to GitHub Pages
+              id: deployment
+              uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
