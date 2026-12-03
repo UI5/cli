@@ -4,23 +4,27 @@ on:
     branches:
       - v4
 
-permissions:
-  contents: write
+permissions: {}
+
+env:
+  MIKE_VERSION: v4
+  MIKE_ALIAS: stable
+  DOCKER_IMAGE: ui5-cli/mkdocs-material
+  # Commit author display only; publishing authenticates with GITHUB_TOKEN.
+  GIT_COMMITTER_NAME: "OpenUI5 Bot"
+  GIT_COMMITTER_EMAIL: "openui5@sap.com"
 
 jobs:
-  build-and-deploy:
-    name: Build and Deploy
+  build-docs:
+    name: Build
     runs-on: ubuntu-latest
-    env:
-      MIKE_VERSION: v4
-      MIKE_ALIAS: stable
-      DOCKER_IMAGE: ui5-cli/mkdocs-material
-      GIT_COMMITTER_NAME: "OpenUI5 Bot"
-      GIT_COMMITTER_EMAIL: "openui5@sap.com"
-
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
     - name: Checkout
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
 
     - name: Use Node.js LTS 20.x
       uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -31,40 +35,96 @@ jobs:
       run: npm ci
 
     - name: Fetch gh-pages branch
-      run: git fetch origin gh-pages --depth=1
+      run: git fetch origin gh-pages:refs/remotes/origin/gh-pages --depth=1
 
     - name: Set /site ownership to current user
       run: |
         mkdir site
-        sudo chown -R $(id -u):$(id -g) ./site
+        sudo chown -R "$(id -u):$(id -g)" ./site
 
     - name: Build docs with Mike
       run: ./scripts/buildDocs.sh
 
-    - name: Publish docs
-      run: docker run --rm -v $(pwd):/docs --entrypoint mike --env GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME}" --env GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL}" $DOCKER_IMAGE set-default stable --push
+    - name: Set default documentation version
+      # Mike generates the redirect locally; the deploy job performs the GitHub push.
+      run: |
+        docker run --rm -v "$PWD:/docs" --entrypoint mike \
+          --env GIT_COMMITTER_NAME --env GIT_COMMITTER_EMAIL \
+          "$DOCKER_IMAGE" set-default stable
 
     - name: Build Schema
       run: |
         npm run schema-generate
         npm run schema-workspace-generate
 
+    - name: Prepare deployment files
+      # A binary Git patch preserves Mike's files, deletions, and alias symlinks.
+      run: |
+        mkdir -p "$RUNNER_TEMP/docs"
+        git diff --binary origin/gh-pages gh-pages > "$RUNNER_TEMP/docs/mike.patch"
+        cp -R ./site/api ./site/schema "$RUNNER_TEMP/docs/"
+
+    - name: Upload deployment files
+      id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: docs-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/docs/
+        include-hidden-files: true
+        if-no-files-found: error
+
+  deploy-docs:
+    name: Deploy
+    needs: build-docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
     - name: Checkout gh-pages
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
+        persist-credentials: false
         ref: gh-pages
-        path: gh-pages
-    - name: Copy the additional resources to gh-pages
+
+    - name: Validate artifact ID
+      env:
+        ARTIFACT_ID: ${{ needs.build-docs.outputs.artifact-id }}
       run: |
-        rm -rf ./gh-pages/schema
-        cp -R ./site/schema ./gh-pages/
-        rm -rf ./gh-pages/$MIKE_VERSION/api
-        cp -R ./site/api ./gh-pages/$MIKE_VERSION/
+        if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+          echo "::error::Build artifact ID is missing or invalid; expected a numeric ID."
+          exit 1
+        fi
+
+    - name: Download deployment files
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ needs.build-docs.outputs.artifact-id }}
+        path: ${{ runner.temp }}/docs
+        digest-mismatch: error
+
     - name: Publish Docs
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        cd ./gh-pages
-        git config --local user.email $GIT_COMMITTER_EMAIL
-        git config --local user.name $GIT_COMMITTER_NAME
-        git add .
-        git commit -m "Updating supplemental resources for ${MIKE_VERSION} documentation deployment"
+        test -d "$RUNNER_TEMP/docs/api"
+        test -d "$RUNNER_TEMP/docs/schema"
+        git config --local user.email "$GIT_COMMITTER_EMAIL"
+        git config --local user.name "$GIT_COMMITTER_NAME"
+        gh auth setup-git
+
+        # Publish Mike's exact output before supplemental resources, as before.
+        # Conflicting gh-pages updates require rebuilding via a full workflow rerun.
+        git apply --index --allow-empty "$RUNNER_TEMP/docs/mike.patch"
+        if ! git diff --cached --quiet; then
+          git commit -m "Deploy $MIKE_VERSION documentation"
+        fi
+        git push
+
+        rm -rf ./schema "./$MIKE_VERSION/api"
+        cp -R "$RUNNER_TEMP/docs/schema" ./
+        cp -R "$RUNNER_TEMP/docs/api" "./$MIKE_VERSION/"
+        git add -- schema "$MIKE_VERSION/api"
+        if ! git diff --cached --quiet; then
+          git commit -m "Updating supplemental resources for $MIKE_VERSION documentation deployment"
+        fi
         git push
