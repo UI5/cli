@@ -55,7 +55,7 @@ jobs:
       run: npm run knip
 
     - name: Run unit tests
-      run: npm run coverage
+      run: npm run unit
 
     - name: Generate JSDoc documentation (workspace)
       working-directory: internal/documentation
