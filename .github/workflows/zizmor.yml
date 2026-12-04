@@ -1,0 +1,38 @@
+name: zizmor
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "15 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install zizmor
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zizmor-venv"
+          "$RUNNER_TEMP/zizmor-venv/bin/python" -m pip install --only-binary=:all: --no-deps zizmor==1.33.1
+          echo "$RUNNER_TEMP/zizmor-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Scan pull request offline
+        if: github.event_name == 'pull_request'
+        run: zizmor --offline --format=github .
+
+      - name: Scan with online audits
+        if: github.event_name != 'pull_request'
+        run: zizmor --format=github .
+        env:
+          GH_TOKEN: ${{ github.token }}
