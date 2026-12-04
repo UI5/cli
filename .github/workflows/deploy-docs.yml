@@ -6,6 +6,11 @@ on:
 
 permissions: {}
 
+# Serialize builds within this branch; publication also locks across main and v4.
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   MIKE_VERSION: v4
   MIKE_ALIAS: stable
@@ -16,6 +21,7 @@ env:
 
 jobs:
   build-docs:
+    if: github.ref == 'refs/heads/v4'
     name: Build
     runs-on: ubuntu-latest
     outputs:
@@ -73,14 +79,25 @@ jobs:
         include-hidden-files: true
         if-no-files-found: error
 
-  deploy-docs:
-    name: Deploy
+  publish-docs:
+    name: Publish and deploy
     needs: build-docs
+    if: github.ref == 'refs/heads/v4'
     runs-on: ubuntu-latest
+    # Identical in main and v4: hold the lock through the Git push and Pages deployment.
+    concurrency:
+      group: gh-pages-publication
+      cancel-in-progress: false
+      queue: max
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     permissions:
       contents: write
+      pages: write
+      id-token: write
     steps:
-    - name: Checkout gh-pages
+    - name: Checkout latest gh-pages
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         persist-credentials: false
@@ -95,36 +112,47 @@ jobs:
           exit 1
         fi
 
-    - name: Download deployment files
+    - name: Download documentation
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         artifact-ids: ${{ needs.build-docs.outputs.artifact-id }}
         path: ${{ runner.temp }}/docs
         digest-mismatch: error
 
-    - name: Publish Docs
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Apply documentation updates
       run: |
         test -d "$RUNNER_TEMP/docs/api"
         test -d "$RUNNER_TEMP/docs/schema"
-        git config --local user.email "$GIT_COMMITTER_EMAIL"
-        git config --local user.name "$GIT_COMMITTER_NAME"
-        gh auth setup-git
-
-        # Publish Mike's exact output before supplemental resources, as before.
-        # Conflicting gh-pages updates require rebuilding via a full workflow rerun.
-        git apply --index --allow-empty "$RUNNER_TEMP/docs/mike.patch"
-        if ! git diff --cached --quiet; then
-          git commit -m "Deploy $MIKE_VERSION documentation"
-        fi
-        git push
-
+        # Preserve Mike's symlinks and metadata without touching main's routes.
+        # A stale conflicting patch requires a full workflow rerun.
+        git apply --index --allow-empty \
+          --include="$MIKE_VERSION/**" --include="$MIKE_ALIAS" \
+          --include=versions.json --include=index.html --include=.nojekyll \
+          "$RUNNER_TEMP/docs/mike.patch"
         rm -rf ./schema "./$MIKE_VERSION/api"
         cp -R "$RUNNER_TEMP/docs/schema" ./
         cp -R "$RUNNER_TEMP/docs/api" "./$MIKE_VERSION/"
         git add -- schema "$MIKE_VERSION/api"
+
+    - name: Publish gh-pages
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        git config --local user.email "$GIT_COMMITTER_EMAIL"
+        git config --local user.name "$GIT_COMMITTER_NAME"
         if ! git diff --cached --quiet; then
-          git commit -m "Updating supplemental resources for $MIKE_VERSION documentation deployment"
+          git commit -m "Update v4 documentation"
         fi
-        git push
+        gh auth setup-git
+        # Never rewrite history; reject unexpected concurrent writers.
+        git push origin HEAD:gh-pages
+
+    - name: Upload complete Pages site
+      uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      with:
+        path: .
+        include-hidden-files: true
+
+    - name: Deploy GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
