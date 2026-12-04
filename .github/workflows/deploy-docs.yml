@@ -6,7 +6,7 @@ on:
 
 permissions: {}
 
-# Serialize builds within this branch; publication also locks across main and v4.
+# Serialize builds within this branch.
 concurrency:
   group: docs-${{ github.ref }}
   cancel-in-progress: false
@@ -80,22 +80,12 @@ jobs:
         if-no-files-found: error
 
   publish-docs:
-    name: Publish and deploy
+    name: Publish
     needs: build-docs
     if: github.ref == 'refs/heads/v4'
     runs-on: ubuntu-latest
-    # Identical in main and v4: hold the lock through the Git push and Pages deployment.
-    concurrency:
-      group: gh-pages-publication
-      cancel-in-progress: false
-      queue: max
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     permissions:
       contents: write
-      pages: write
-      id-token: write
     steps:
     - name: Checkout latest gh-pages
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -146,13 +136,3 @@ jobs:
         gh auth setup-git
         # Never rewrite history; reject unexpected concurrent writers.
         git push origin HEAD:gh-pages
-
-    - name: Upload complete Pages site
-      uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
-      with:
-        path: .
-        include-hidden-files: true
-
-    - name: Deploy GitHub Pages
-      id: deployment
-      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
