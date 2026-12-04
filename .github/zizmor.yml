@@ -1,0 +1,10 @@
+rules:
+  dependabot-cooldown:
+    ignore:
+      # Preserve the existing three-day update policy for Actions and npm.
+      - dependabot.yml:10
+      - dependabot.yml:24
+  adhoc-packages:
+    ignore:
+      # Node 24 tests intentionally install npm 11 updates to work around overrides issues.
+      - test.yml:44

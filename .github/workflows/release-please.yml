@@ -45,7 +45,7 @@ jobs:
         run: |
           set -ex
           gh auth setup-git
-          gh pr checkout ${{ fromJson(steps.release.outputs.pr).number }}
+          gh pr checkout "$RELEASE_PR_NUMBER"
 
           # Update peer dependency: Release Please doesn't handle circular peerDependencies
           # @ui5/project has peerDependency on @ui5/builder, and @ui5/builder has devDependency on @ui5/project
@@ -66,6 +66,7 @@ jobs:
           git commit --amend --no-edit
           git push --force-with-lease
         env:
+          RELEASE_PR_NUMBER: ${{ fromJson(steps.release.outputs.pr).number }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   publish-packages:
