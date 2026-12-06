@@ -40,15 +40,15 @@
 		"@apidevtools/json-schema-ref-parser": "^16.1.1",
 		"@tailwindcss/vite": "^4.3.5",
 		"@types/node": "^26.6.11",
-		"autoprefixer": "^10.7.0",
+		"autoprefixer": "^10.7.1",
 		"cssnano": "^9.9.0",
 		"handlebars": "^4.7.10",
 		"jsdoc": "^4.0.5",
 		"markdown-it-implicit-figures": "^0.12.0",
-		"postcss": "^8.5.33",
+		"postcss": "^8.5.34",
 		"tailwindcss": "^4.2.2",
 		"traverse": "^0.6.14",
 		"vitepress": "^1.6.4",
-		"vue": "^3.5.46"
+		"vue": "^3.5.47"
 	}
 }
