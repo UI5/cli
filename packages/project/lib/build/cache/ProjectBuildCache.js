@@ -813,12 +813,13 @@ export default class ProjectBuildCache {
 		// After index update, try to find cached stages for the new signatures
 		// let stageSignatures = stageCache.getAffiliatedSignaturePairs();
 
-		// A stage signature is the [project, dependency, input, root] tuple. The exact-match candidates
-		// are the cartesian product of the recorded project and dependency index signatures, each paired
-		// with the current input and root signatures (BuildStageCache.getStageSignatures). The input and
-		// root signatures are re-evaluated against the current environment, graph, and project root, so a
-		// changed input or root file misses the cached stage. Root indices were refreshed in validateCache
-		// before this build's stages run.
+		// A stage signature is the [project, dependency, input, root, toolContent] tuple. The exact-match
+		// candidates are the cartesian product of the recorded project and dependency index signatures,
+		// each paired with the current input, root, and tool-content signatures
+		// (BuildStageCache.getStageSignatures). The input, root, and tool-content signatures are
+		// re-evaluated against the current environment, graph, project root, and loaded tool files, so a
+		// changed input, root, or tool file misses the cached stage. Root indices were refreshed in
+		// validateCache before this build's stages run.
 		const inputSignature = stageCache.getInputSignature(this.#resolveInputValue);
 		const rootSignature = stageCache.getRootSignature();
 		const toolContentSignature = stageCache.getToolContentSignature();
@@ -1407,7 +1408,8 @@ export default class ProjectBuildCache {
 					`in project ${this.#project.getName()} completed in ` +
 					`${(performance.now() - recordReqStart).toFixed(2)} ms`);
 			}
-			// recordRequests returns the [project, dependency, input, root] stage-signature tuple directly.
+			// recordRequests returns the [project, dependency, input, root, toolContent] stage-signature
+			// tuple directly.
 			this.#currentStageSignatures.set(stageId, stageSignatureTuple);
 			stageSignature = createStageSignature(stageSignatureTuple);
 		}

@@ -58,6 +58,15 @@ function ensureHookInstalled() {
 	module.registerHooks({
 		resolve(specifier, context, nextResolve) {
 			const result = nextResolve(specifier, context);
+			// Attribution is by async execution scope (captureStore), not by context.parentURL. parentURL is
+			// the importing module, not the task: a tool reached through task code resolves with a shared
+			// processor or a nested dependency as its parent, so recovering the task from it would mean walking
+			// an import chain that bottoms out in shared build infrastructure (the step runner, the task
+			// repository), not a per-task root. A module also resolves once per realm, so parentURL sees only
+			// the first importer; a second task reusing an already-loaded tool fires no resolution to attribute
+			// to it at all. The association we need is temporal, which resolutions happen while a task runs, so
+			// runWithCapture tags the task's whole async execution and the hook records resolutions in that
+			// scope and nothing outside it.
 			// Only file: resolutions are tool candidates; node: builtins and other schemes are skipped.
 			const capture = captureStore.getStore();
 			if (capture && typeof result?.url === "string" && result.url.startsWith("file:")) {

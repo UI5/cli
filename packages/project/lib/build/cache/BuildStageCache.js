@@ -22,17 +22,18 @@ const EMPTY_TOOLCONTENT_SIGNATURE = crypto.createHash("sha256").update("").diges
 // per-file delta), so any change re-runs the stage. Reads asynchronously so a large tool set (a whole
 // package tree, e.g. jsdoc's hundreds of files) does not block the event loop; the reads are sequential
 // rather than a Promise.all fan-out, to stay well under the open-file-descriptor limit on a big tree. The
-// hash update sequence (path, NUL, content-or-marker, NUL) is byte-identical to the previous implementation,
-// so the digest, and existing cache entries keyed on it, are unchanged. A missing file folds a marker into
-// the digest and a null stat (which never equals a real tuple), so a deleted tool file still moves the
-// digest and always counts as changed by the record-path reuse check.
+// hash update sequence (path, NUL, content-or-marker, NUL) is a stage-cache-key invariant: any change to it
+// shifts every tool-content digest and invalidates all existing cache entries keyed on it. A missing file
+// folds a marker into the digest and a null stat (which never equals a real tuple), so a deleted tool file
+// still moves the digest and always counts as changed by the record-path reuse check.
 async function computeToolContent(paths) {
-	if (paths.length === 0) {
+	const sorted = [...paths].sort();
+	if (sorted.length === 0) {
 		return {signature: EMPTY_TOOLCONTENT_SIGNATURE, stats: Object.create(null)};
 	}
 	const hash = crypto.createHash("sha256");
 	const stats = Object.create(null);
-	for (const filePath of [...paths].sort()) {
+	for (const filePath of sorted) {
 		hash.update(filePath);
 		hash.update("\0");
 		try {
@@ -149,10 +150,11 @@ export default class BuildStageCache {
 	// that toCacheObjects/hasNewOrModifiedCacheEntries know it must be persisted.
 	#inputSetModified = false;
 
-	// Absolute paths of the external tool files this stage loaded during its last execution. Only the
-	// path list is persisted; the content digest is recomputed from
-	// disk so a tool whose content changed (a version bump, a patch, a relinked file:) misses the cached
-	// stage. Mirrors the root model: a single full-refresh digest, no per-file delta.
+	// Absolute paths of the external tool files this stage loaded during its last execution, held as a Set
+	// so the list cannot carry duplicates however it is assembled. Only the path list is persisted (as a
+	// sorted array); the content digest is recomputed from disk so a tool whose content changed (a version
+	// bump, a patch, a relinked file:) misses the cached stage. Mirrors the root model: a single
+	// full-refresh digest, no per-file delta.
 	#toolPaths;
 	#toolContentSignature;
 	// Per-file [mtimeMs, size, inode] (or null for a missing file) captured when the digest was last
@@ -200,7 +202,7 @@ export default class BuildStageCache {
 		// stage). refreshToolContentSignature re-validates the digest from disk per build (see there), using
 		// the restored stat baseline to skip re-reading unchanged files; it cannot run in this synchronous
 		// constructor because the stat/read is async.
-		this.#toolPaths = toolPaths ?? [];
+		this.#toolPaths = new Set(toolPaths ?? []);
 		this.#toolStats = toolStats ?? Object.create(null);
 		this.#toolContentSignature = toolContentSignature ?? EMPTY_TOOLCONTENT_SIGNATURE;
 		// Root requests use full-refresh signatures, not the differential deltas project and dependency
@@ -409,16 +411,16 @@ export default class BuildStageCache {
 	 * @returns {Promise<void>}
 	 */
 	async recordToolFiles(toolFiles = []) {
-		const captured = [...new Set(toolFiles)].sort();
-		if (captured.length === 0) {
+		if (toolFiles.length === 0) {
 			return;
 		}
-		const merged = [...new Set([...this.#toolPaths, ...captured])].sort();
-		// merged is the deduped union of the prior set and this capture, so it can only grow or stay equal.
-		// Comparing membership sizes (not a sorted join) is independent of the prior array's order and
-		// duplicates: a larger union means new files entered.
-		const grew = merged.length > new Set(this.#toolPaths).size;
-		this.#toolPaths = merged;
+		const previousSize = this.#toolPaths.size;
+		for (const filePath of toolFiles) {
+			this.#toolPaths.add(filePath);
+		}
+		// The set only grows (add never removes), so a larger size means new files entered. Membership, not a
+		// sorted join, so the check is independent of insertion order and of duplicates in the capture.
+		const grew = this.#toolPaths.size > previousSize;
 		// Recompute the digest and baseline when the set grew, or when a stat moved on an otherwise-unchanged
 		// set (a re-executing stage re-recording the same tools whose content changed in-session). The `||`
 		// short-circuits the stat pass when the set grew, since a grown set is recomputed regardless.
@@ -474,7 +476,7 @@ export default class BuildStageCache {
 	 * @returns {boolean}
 	 */
 	hasToolContent() {
-		return this.#toolPaths.length > 0;
+		return this.#toolPaths.size > 0;
 	}
 
 	/**
@@ -611,8 +613,8 @@ export default class BuildStageCache {
 	/**
 	 * Builds this stage's exact-match signatures from the current index state: the cartesian product of
 	 * the recorded project-request signatures with the recorded dependency-request signatures, each
-	 * paired with the stage's current non-resource input signature and root signature into a full
-	 * [project, dependency, input, root] tuple.
+	 * paired with the stage's current non-resource input signature, root signature, and tool-content
+	 * signature into a full [project, dependency, input, root, toolContent] tuple.
 	 *
 	 * This is the single definition of the stage-signature composition. The delta path in
 	 * {@link @ui5/project/build/cache/ProjectBuildCache} pairs a changed project/dependency signature
@@ -759,8 +761,9 @@ export default class BuildStageCache {
 			// a tracked tool. The baseline lets the record-path reuse check (recordToolFiles) skip a recompute
 			// when a re-executing stage's tool set is unchanged. A stage with no tool content writes no
 			// tool-content row.
-			this.#toolPaths.length ?
-				{paths: this.#toolPaths, signature: this.#toolContentSignature, stats: this.#toolStats} :
+			this.#toolPaths.size ?
+				{paths: [...this.#toolPaths].sort(), signature: this.#toolContentSignature,
+					stats: this.#toolStats} :
 				undefined,
 		];
 	}
