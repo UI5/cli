@@ -98,7 +98,10 @@ export function validateSteps(steps, {taskName} = {}) {
 			throw new Error(
 				`Map step '${step.name}' must define both 'keys' and 'each' functions`);
 		}
-		if (isScalar === isMap) {
+		if (!isScalar && !isMap) {
+			// The only invalid shape left: neither a scalar ({name, run}) nor a complete map
+			// ({name, keys, each}) step. The scalar-with-stray-fields and half-defined-map cases are
+			// already rejected above.
 			throw new Error(
 				`Step '${step.name}' must be either a scalar step ({name, run}) or a ` +
 				`map step ({name, keys, each})`);
