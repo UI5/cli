@@ -68,9 +68,9 @@
 	},
 	"devDependencies": {
 		"@istanbuljs/esm-loader-hook": "^0.3.0",
-		"ava": "^8.5.0",
+		"ava": "^8.6.0",
 		"cross-env": "^10.1.0",
-		"eslint": "^10.15.0",
+		"eslint": "^10.16.0",
 		"esmock": "^3.0.0",
 		"execa": "^10.2.1",
 		"nyc": "^18.0.0",
