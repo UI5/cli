@@ -1,5 +1,4 @@
-# Sample workflow for building and deploying a VitePress site to GitHub Pages
-name: Deploy VitePress site to gh-pages
+name: Build and deploy VitePress docs
 
 on:
     push:
@@ -8,26 +7,28 @@ on:
 
 permissions: {}
 
-# Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
-# However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
+# Serialize builds within this branch.
 concurrency:
-    group: pages
+    group: docs-${{ github.ref }}
     cancel-in-progress: false
 
+env:
+    DOC_VERSION: v5
+    DOC_ALIAS: next
+    REPO_NAME: ${{ github.event.repository.name }}
+    # Commit author display only; publishing authenticates with GITHUB_TOKEN.
+    GIT_COMMITTER_NAME: "OpenUI5 Bot"
+    GIT_COMMITTER_EMAIL: "openui5@sap.com"
+
 jobs:
-    # Build job
-    deploy-docs:
-        # This job pushes gh-pages and does not perform an OIDC Pages deployment.
-        permissions:
-          contents: write
-          pages: write
+    build-docs:
+        name: Build
+        if: github.ref == 'refs/heads/main'
         runs-on: ubuntu-24.04
-        env:
-            DOC_VERSION: v5 # The directory in gh-pages where the documentation would be deployed
-            DOC_ALIAS: next # Change this to update the alias route. Note: Check the old alias when changing this!
-            GIT_COMMITTER_NAME: "OpenUI5 Bot"
-            GIT_COMMITTER_EMAIL: "openui5@sap.com"
-            REPO_NAME: ${{ github.event.repository.name }}
+        permissions:
+            contents: read
+        outputs:
+            artifact-id: ${{ steps.upload.outputs.artifact-id }}
         steps:
             - name: Checkout
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,12 +40,8 @@ jobs:
               with:
                 node-version: 22.22.3
                 cache: npm
-            - name: Setup Pages
-              uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
             - name: Install dependencies
               run: npm ci
-            - name: Fetch gh-pages branch
-              run: git fetch origin gh-pages --depth=1
             - name: generate CLI doc
               working-directory: internal/documentation
               run: npm run generate-cli-doc
@@ -62,42 +59,101 @@ jobs:
                 npm run build:assets -- ./dist
                 # The alias output
                 npm run build:vitepress -- --base="/${REPO_NAME}/${DOC_ALIAS}/" --outDir="dist-${DOC_ALIAS}"
-                npm run build:assets -- ./dist-${DOC_ALIAS}
+                npm run build:assets -- "./dist-${DOC_ALIAS}"
             - name: Build Schema
               working-directory: internal/documentation
               run: npm run schema-generate-gh-pages
-            - name: Checkout gh-pages
+            - name: Prepare deployment files
+              run: |
+                  mkdir -p "$RUNNER_TEMP/docs"
+                  cp -R internal/documentation/dist "$RUNNER_TEMP/docs/$DOC_VERSION"
+                  cp -R "internal/documentation/dist-$DOC_ALIAS" "$RUNNER_TEMP/docs/$DOC_ALIAS"
+                  cp internal/documentation/scripts/resources/custom404.html "$RUNNER_TEMP/docs/404.html"
+                  # Schema publication remains with v4 until the schema v5 rollout.
+
+            - name: Upload documentation
+              id: upload
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: docs-${{ github.run_attempt }}
+                  path: ${{ runner.temp }}/docs/
+                  retention-days: 5
+                  include-hidden-files: true
+                  if-no-files-found: error
+
+    publish-docs:
+        name: Publish
+        needs: build-docs
+        if: github.ref == 'refs/heads/main'
+        # Shared with v4; hold the lock from checkout through push.
+        concurrency:
+            group: gh-pages-publication
+            cancel-in-progress: false
+            queue: max
+        runs-on: ubuntu-24.04
+        environment:
+            name: docs-publish
+            url: https://ui5.github.io/cli/${{ env.DOC_VERSION }}/
+        permissions:
+            contents: write # Push generated documentation to gh-pages.
+        steps:
+            - name: Checkout latest gh-pages
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
                   persist-credentials: false
                   ref: gh-pages
-                  path: gh-pages
-            - name: Copy the additional resources to gh-pages
+
+            - name: Validate artifact ID
+              env:
+                  ARTIFACT_ID: ${{ needs.build-docs.outputs.artifact-id }}
               run: |
-                  # TODO: Skip for now deployment of the schema until we do a Schema Version 5 release
-                  # rm -rf ./gh-pages/schema
-                  # cp -R internal/documentation/schema ./gh-pages/schema/
-                  rm -rf ./gh-pages/${DOC_VERSION}
-                  rm -rf ./gh-pages/${DOC_ALIAS}
+                  if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+                    echo "::error::Build artifact ID is missing or invalid; expected a numeric ID."
+                    exit 1
+                  fi
 
-                  # Main version route
-                  cp -R internal/documentation/dist ./gh-pages/${DOC_VERSION}/
+            - name: Download documentation
+              uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  artifact-ids: ${{ needs.build-docs.outputs.artifact-id }}
+                  path: ${{ runner.temp }}/docs
+                  digest-mismatch: error
 
-                  # Alias route. E.g., next, latest, stable, etc.
-                  # For vitepress must be a copy with different config, not a symlink
-                  cp -R internal/documentation/dist-${DOC_ALIAS} ./gh-pages/${DOC_ALIAS}/
+            - name: Apply documentation updates
+              run: |
+                  test -f "$RUNNER_TEMP/docs/$DOC_VERSION/index.html"
+                  test -f "$RUNNER_TEMP/docs/$DOC_ALIAS/index.html"
+                  test -f "$RUNNER_TEMP/docs/404.html"
+                  # Main owns these routes only; keep v4, stable, schemas and Mike metadata.
+                  rm -rf "./$DOC_VERSION" "./$DOC_ALIAS"
+                  cp -R "$RUNNER_TEMP/docs/$DOC_VERSION" ./
+                  cp -R "$RUNNER_TEMP/docs/$DOC_ALIAS" ./
+                  cp "$RUNNER_TEMP/docs/404.html" ./404.html
+                  git add -- "$DOC_VERSION" "$DOC_ALIAS" 404.html
 
-                  # Custom 404 page
-                  cp internal/documentation/scripts/resources/custom404.html ./gh-pages/404.html
-            - name: Publish Docs
-              # Keep authenticated Git credentials scoped to this publishing step.
+            - name: Validate staged paths
+              run: |
+                  # Check both sides of renames and preserve filenames containing whitespace.
+                  git diff --cached --name-only --no-renames -z > "$RUNNER_TEMP/docs-staged-paths"
+                  while IFS= read -r -d '' staged_path; do
+                    case "$staged_path" in
+                      "$DOC_VERSION"/*|"$DOC_ALIAS"/*|404.html) ;;
+                      *)
+                        printf 'Unexpected staged documentation path: %q\n' "$staged_path" >&2
+                        exit 1
+                        ;;
+                    esac
+                  done < "$RUNNER_TEMP/docs-staged-paths"
+
+            - name: Publish gh-pages
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
-                  cd ./gh-pages
-                  gh auth setup-git
-                  git config --local user.email $GIT_COMMITTER_EMAIL
-                  git config --local user.name $GIT_COMMITTER_NAME
-                  git add .
-                  git commit -m "Updating supplemental resources for ${DOC_VERSION} documentation deployment"
-                  git push
+                  if ! git diff --cached --quiet; then
+                    gh auth setup-git
+                    git config --local user.email "$GIT_COMMITTER_EMAIL"
+                    git config --local user.name "$GIT_COMMITTER_NAME"
+                    git commit -m "Update $DOC_VERSION documentation"
+                    # Never rewrite history; reject unexpected concurrent writers.
+                    git push origin HEAD:gh-pages
+                  fi
