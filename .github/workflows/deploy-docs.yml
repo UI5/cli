@@ -6,6 +6,11 @@ on:
 
 permissions: {}
 
+# Serialize builds within this branch.
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   MIKE_VERSION: v4
   MIKE_ALIAS: stable
@@ -16,8 +21,9 @@ env:
 
 jobs:
   build-docs:
+    if: github.ref == 'refs/heads/v4'
     name: Build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -26,10 +32,11 @@ jobs:
       with:
         persist-credentials: false
 
-    - name: Use Node.js LTS 20.x
-      uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+    - name: Setup Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version: 20.x
+        node-version: 22.22.3
+        cache: npm
 
     - name: Install npm dependencies
       run: npm ci
@@ -70,17 +77,27 @@ jobs:
       with:
         name: docs-${{ github.run_attempt }}
         path: ${{ runner.temp }}/docs/
+        retention-days: 5
         include-hidden-files: true
         if-no-files-found: error
 
-  deploy-docs:
-    name: Deploy
+  publish-docs:
+    name: Publish
     needs: build-docs
-    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/v4'
+    # Shared with main; hold the lock from checkout through push.
+    concurrency:
+      group: gh-pages-publication
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    environment:
+      name: docs-publish
+      url: https://ui5.github.io/cli/${{ env.MIKE_VERSION }}/
     permissions:
-      contents: write
+      contents: write # Push generated documentation to gh-pages.
     steps:
-    - name: Checkout gh-pages
+    - name: Checkout latest gh-pages
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         persist-credentials: false
@@ -95,36 +112,52 @@ jobs:
           exit 1
         fi
 
-    - name: Download deployment files
+    - name: Download documentation
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         artifact-ids: ${{ needs.build-docs.outputs.artifact-id }}
         path: ${{ runner.temp }}/docs
         digest-mismatch: error
 
-    - name: Publish Docs
-      env:
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    - name: Apply documentation updates
       run: |
         test -d "$RUNNER_TEMP/docs/api"
         test -d "$RUNNER_TEMP/docs/schema"
-        git config --local user.email "$GIT_COMMITTER_EMAIL"
-        git config --local user.name "$GIT_COMMITTER_NAME"
-        gh auth setup-git
-
-        # Publish Mike's exact output before supplemental resources, as before.
-        # Conflicting gh-pages updates require rebuilding via a full workflow rerun.
-        git apply --index --allow-empty "$RUNNER_TEMP/docs/mike.patch"
-        if ! git diff --cached --quiet; then
-          git commit -m "Deploy $MIKE_VERSION documentation"
-        fi
-        git push
-
+        # Preserve Mike's symlinks and metadata without touching main's routes.
+        # A stale conflicting patch requires a full workflow rerun.
+        git apply --index --allow-empty \
+          --include="$MIKE_VERSION/**" --include="$MIKE_ALIAS" \
+          --include=versions.json --include=index.html --include=.nojekyll \
+          "$RUNNER_TEMP/docs/mike.patch"
         rm -rf ./schema "./$MIKE_VERSION/api"
         cp -R "$RUNNER_TEMP/docs/schema" ./
+        mkdir -p "./$MIKE_VERSION"
         cp -R "$RUNNER_TEMP/docs/api" "./$MIKE_VERSION/"
         git add -- schema "$MIKE_VERSION/api"
+
+    - name: Validate staged paths
+      run: |
+        # Check both sides of renames and preserve filenames containing whitespace.
+        git diff --cached --name-only --no-renames -z > "$RUNNER_TEMP/docs-staged-paths"
+        while IFS= read -r -d '' staged_path; do
+          case "$staged_path" in
+            "$MIKE_VERSION"/*|schema/*|"$MIKE_ALIAS"|versions.json|index.html|.nojekyll) ;;
+            *)
+              printf 'Unexpected staged documentation path: %q\n' "$staged_path" >&2
+              exit 1
+              ;;
+          esac
+        done < "$RUNNER_TEMP/docs-staged-paths"
+
+    - name: Publish gh-pages
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
         if ! git diff --cached --quiet; then
-          git commit -m "Updating supplemental resources for $MIKE_VERSION documentation deployment"
+          gh auth setup-git
+          git config --local user.email "$GIT_COMMITTER_EMAIL"
+          git config --local user.name "$GIT_COMMITTER_NAME"
+          git commit -m "Update $MIKE_VERSION documentation"
+          # Never rewrite history; reject unexpected concurrent writers.
+          git push origin HEAD:gh-pages
         fi
-        git push
