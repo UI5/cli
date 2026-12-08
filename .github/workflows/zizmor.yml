@@ -24,15 +24,19 @@ jobs:
       - name: Install zizmor
         run: |
           python3 -m venv "$RUNNER_TEMP/zizmor-venv"
-          "$RUNNER_TEMP/zizmor-venv/bin/python" -m pip install --only-binary=:all: --no-deps zizmor==1.33.1
+          "$RUNNER_TEMP/zizmor-venv/bin/python" -m pip install \
+            --only-binary=:all: --no-deps --require-hashes \
+            -r .github/requirements-zizmor.txt
           echo "$RUNNER_TEMP/zizmor-venv/bin" >> "$GITHUB_PATH"
 
+      # Pull requests skip online audits to avoid API rate-limit flakiness;
+      # pushes to main and the daily schedule still run them.
       - name: Scan pull request offline
         if: github.event_name == 'pull_request'
-        run: zizmor --offline --format=github .
+        run: zizmor --offline --strict-collection --format=github .
 
       - name: Scan with online audits
         if: github.event_name != 'pull_request'
-        run: zizmor --format=github .
+        run: zizmor --strict-collection --format=github .
         env:
           GH_TOKEN: ${{ github.token }}
