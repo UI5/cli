@@ -1,0 +1,5 @@
+rules:
+  dependabot-cooldown:
+    config:
+      # Enforce the existing three-day update policy for all ecosystems.
+      days: 3

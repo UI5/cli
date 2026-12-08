@@ -40,3 +40,11 @@ updates:
       update-types:
       - minor
       - patch
+- package-ecosystem: pip
+  directory: "/.github"
+  schedule:
+    interval: weekly
+  commit-message:
+    prefix: "build(deps-dev)"
+  cooldown:
+    default-days: 3
