@@ -44,7 +44,6 @@ jobs:
         if: ${{ steps.release.outputs.pr }}
         run: |
           set -ex
-          gh auth setup-git
           gh pr checkout ${{ fromJson(steps.release.outputs.pr).number }}
 
           # Update peer dependency: Release Please doesn't handle circular peerDependencies
@@ -57,14 +56,31 @@ jobs:
           # Regenerate package-lock.json to sync with updated workspace packages
           npm install
 
-          # Commit the change back to the PR branch
-          # Amend the Release Please commit to include our fixes
-          # This keeps the PR clean with a single commit
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add packages/project/package.json package-lock.json
-          git commit --amend --no-edit
-          git push --force-with-lease
+          if git diff --quiet -- packages/project/package.json package-lock.json; then
+            exit 0
+          fi
+
+          # Commit the files through the GitHub API, so GitHub signs the commit.
+          # expectedHeadOid rejects the commit if the branch moved since checkout (like --force-with-lease).
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$(git branch --show-current)" \
+            --arg head "$(git rev-parse HEAD)" \
+            --rawfile project <(base64 -w0 packages/project/package.json) \
+            --rawfile lockfile <(base64 -w0 package-lock.json) \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: "release: Update peerDependency and lockfile"},
+                fileChanges: {additions: [
+                  {path: "packages/project/package.json", contents: $project},
+                  {path: "package-lock.json", contents: $lockfile}
+                ]}
+              }}
+            }' > "$RUNNER_TEMP/fix-commit.json"
+          gh api graphql --input "$RUNNER_TEMP/fix-commit.json"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
