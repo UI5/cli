@@ -57,7 +57,7 @@ The toolchain builds on well-established Node.js libraries:
 
 ## 5. Architecture Overview
 
-The repository is an **npm workspaces monorepo** containing six public packages and four internal packages.
+The repository is an **npm workspaces monorepo** containing six public packages and three internal packages.
 
 ```
 @ui5/cli          CLI entry point (yargs). Commands in lib/cli/commands/
@@ -75,7 +75,6 @@ Internal packages (never published):
 | `internal/benchmark` | CLI performance benchmarking |
 | `internal/documentation` | VitePress docs, JSDoc, and JSON schema generation |
 | `internal/e2e-tests` | End-to-end tests for packaged CLI workflows |
-| `internal/shrinkwrap-extractor` | Shrinkwrap extraction utility |
 
 Internal packages must declare all dependencies as `devDependencies`. A CI check enforces this to prevent Dependabot from producing misleading `deps`-type commit subjects for internal tooling updates.
 
@@ -534,56 +533,41 @@ The cache directory can be cleared with `ui5 cache clean`.
 
 ## 11. Security
 
-### Input
+### Nature of the Tool
 
-The CLI receives input from three sources: command-line arguments, project configuration files (`ui5.yaml`, `ui5-workspace.yaml`, `manifest.json`, `package.json`), and resources downloaded from remote registries and CDNs.
+UI5 CLI is a **development-time tool**. It is invoked directly by a developer on their own machine, operates on a project the developer has deliberately chosen to work on, and runs with that developer's privileges. It is not a network service, not a multi-tenant system, and does not process input on behalf of third parties. This fundamentally shapes the threat model: the tool runs with the developer's authority, on the developer's inputs, for the developer's benefit.
 
-- **Command-line arguments** are parsed and validated by yargs. Unknown options are rejected.
-- **Project configuration** is validated against JSON schemas using AJV before any value is used. Configuration that fails validation causes the command to abort with a `ValidationError`.
-- **Paths** derived from configuration are resolved relative to the project root.
+### Trust Model
 
-### Threat Model
+The developer, and everything the developer points the CLI at, is trusted:
 
-Unlike a network-exposed service, the UI5 CLI is invoked directly by a developer on their own machine and operates on a project the developer has deliberately chosen. Its inputs are therefore largely under the developer's own control, which substantially narrows the attack surface. The threat model focuses on the two areas where the CLI processes code or data it did not author: third-party dependencies and the local development server.
+* **The developer** — the user invoking the CLI and the command-line arguments they pass. The CLI acts on the developer's behalf with their privileges.
+* **The local execution environment** — the Node.js runtime, the operating system, and the shell that launched the process.
+* **The project tree under development** — its source code, `ui5.yaml`, `ui5-workspace.yaml`, `manifest.json`, and `package.json`, **its npm dependencies, and the custom build tasks and server middleware extensions it declares in `ui5.yaml`**. Running a build or a development server on a project is itself an act of trust: code within that tree (dependencies, lifecycle scripts, declared extensions) executes with the developer's privileges by design — exactly like any other code the developer chooses to run locally. Deciding whether a given project and its dependencies are trustworthy is the **developer's responsibility** and lies outside the CLI's threat model.
+* **The CLI's own codebase and vetted direct dependencies** — the published JavaScript of the six packages, together with well-known libraries such as yargs, Express, AJV, and the workerpool-based processors, maintained through the project's normal development and review process.
 
-#### Summary
+> **On "supply chain":** Because a project's dependencies and extensions are part of the trusted project tree, the CLI does not attempt to sandbox, restrict, or defend against them. This is a deliberate stance for a development-time tool, not a gap. Supply-chain vetting of project dependencies is the concern of the developer and their ecosystem tooling (lockfiles, `npm audit`, registry policies), not of UI5 CLI.
 
-The UI5 CLI acts as a privileged process on a developer's local machine. It has the authority to read from and write to the filesystem, execute system commands, and make network requests.
+### Out of Scope
 
-The most significant risk is the **supply chain**. A UI5 project's npm dependencies — including custom build tasks and server middleware extensions declared in `ui5.yaml` — execute arbitrary code with the developer's privileges during `ui5 build` and `ui5 serve`. The CLI also downloads framework libraries from npm or Maven endpoints and resources from UI5 CDNs. The `ui5 serve` development server additionally exposes project resources over HTTP on the local machine. The primary threat actor is an attacker who can influence one of these inputs — a compromised or malicious dependency, a tampered remote artifact, or an untrusted client reaching the development server.
+* **Malicious project sources, configuration, or dependencies.** The project tree is trusted (see above). The CLI does not defend a developer against a project they have themselves chosen to build or serve.
+* **Denial of service / resource exhaustion.** As a developer-invoked tool working on the developer's own inputs, availability is not a security property the CLI guarantees. A pathological or malformed input may make a build slow or cause it to crash, but the only party affected is the developer who supplied that input. DoS resistance is therefore explicitly out of scope.
 
-### Overview & Trust Boundaries
+### In Scope
 
-* **Core Asset:** The developer's local machine, including source code, configuration files, credentials, and system integrity.
-* **Privileged Component:** The UI5 CLI (a Node.js process), running with the full permissions of the developer who invoked it.
-* **Untrusted Input Source:** Third-party npm dependencies (including custom task and middleware extensions), framework artifacts fetched from remote registries, Maven endpoints, and CDNs, and — for the development server — HTTP clients that can reach it.
-* **Trust Boundary:** The interface between the CLI process and any code or data it loads from outside the developer's own project: dependencies resolved from npm, artifacts downloaded from remote sources, and incoming requests to the `ui5 serve` server.
+The threat model focuses on the boundaries where the CLI genuinely interacts with something beyond the developer's own machine and chosen project.
 
-### What UI5 CLI Trusts
+* **The `ui5 serve` development server.** It serves the local project's resources over HTTP with no authentication, for local development only. The relevant risk is accidental or deliberate exposure to an untrusted network — not a hardened, internet-facing deployment.
+  * Binds to **localhost by default**; accepting remote connections requires the explicit `--accept-remote` flag.
+  * When remote access is enabled, remote connections are surfaced to the developer as **explicit warnings**.
+  * Ships a Content Security Policy middleware (`csp`) and supports HTTPS via certificates managed with `ui5 certificate`.
+  * The server is not hardened against hostile clients and must never be placed on a public or shared network.
 
-The CLI assumes the following components are secure and behave as expected:
+* **Integrity of artifacts the CLI downloads.** Framework libraries (OpenUI5 / SAPUI5 from npm or a configurable Maven endpoint) and CDN resources are fetched over the network. The registries and endpoints themselves are trusted sources, configured by the developer; the concern is that artifacts are not silently tampered with *in transit*. Downloads use **HTTPS**, and npm-resolved packages are subject to npm's own integrity verification.
 
-* Its developers and maintainers.
-* **Its own codebase:** The published JavaScript code is considered trusted.
-* **The local execution environment:** The Node.js runtime, the operating system, and the shell that launched the process.
-* **The developer:** The user invoking the CLI and the arguments they pass are trusted. The CLI acts on the developer's behalf with their privileges.
-* **The UI5 project it is pointed at:** `ui5.yaml`, source code, `manifest.json`, and `package.json` of the project under development are treated as valid (once schema-validated) and non-malicious.
-* **Custom tasks and server middleware:** Extensions declared in a project's `ui5.yaml` execute arbitrary code by design. They are trusted to the same degree as the project's other npm dependencies — that is, the responsibility for vetting them lies with the developer, as it does for any installed package.
-* **Its vetted direct dependencies:** Well-known libraries such as yargs, Express, AJV, and the workerpool-based processors are implicitly trusted.
+### A Note on Configuration Validation
 
-### What UI5 CLI DOES NOT Trust
-
-* **Malformed configuration:** `ui5.yaml` and `ui5-workspace.yaml` are not trusted until validated against their JSON schemas. Invalid configuration is rejected before use.
-* **The integrity of remote transport:** Framework libraries and resources downloaded from npm, Maven, or CDNs are not assumed to arrive intact. Downloads use HTTPS, and npm-resolved packages are subject to npm's integrity verification.
-* **Arbitrary HTTP clients on the development server:** The `ui5 serve` server performs no authentication and is intended for local development only. It binds to localhost by default; remote connections are surfaced as explicit warnings and the server should never be exposed to an untrusted network.
-
-### Security Measures
-
-* **Input Validation:** All project configuration is validated against JSON schemas via AJV before use; command-line arguments are validated by yargs.
-* **Path Handling:** Configuration-derived paths are resolved relative to the project root, and resource access flows through the `@ui5/fs` virtual filesystem rather than ad-hoc filesystem calls.
-* **Transport Security:** Remote downloads use HTTPS; packages resolved through npm benefit from npm's package integrity checks.
-* **Development Server Hardening:** The server binds to localhost by default, ships a Content Security Policy middleware (`csp`), warns on remote connections, and supports HTTPS via certificates managed with `ui5 certificate`.
-* **Process Isolation:** CPU-intensive processing (minification, theme building) runs in worker processes via workerpool, limiting the blast radius of a crash or resource exhaustion in those stages.
+`ui5.yaml` and `ui5-workspace.yaml` are validated against JSON schemas (AJV) before use, and command-line arguments are parsed and validated by yargs. Because project configuration is **trusted**, this validation exists primarily for **correctness and clear error messages** — catching developer mistakes early — rather than as a defense against a malicious author. It is a robustness measure, not a trust boundary. Likewise, routing resource access through the `@ui5/fs` virtual filesystem and resolving configuration-derived paths relative to the project root are design properties that keep the tooling consistent and testable; they are not sandboxing mechanisms against untrusted project input.
 
 
 ## 12. Building and Testing
