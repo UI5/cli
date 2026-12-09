@@ -56,15 +56,31 @@ jobs:
           # Regenerate package-lock.json to sync with updated workspace packages
           npm install
 
-          # Commit the files through the GitHub API (for commit signing)
-          for file in packages/project/package.json package-lock.json; do
-            git diff --quiet -- "$file" && continue
-            gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/$file" --silent \
-              -f branch="$(git branch --show-current)" \
-              -f message="release: Update $file" \
-              -f sha="$(git rev-parse "HEAD:$file")" \
-              -F content=@<(base64 -w0 "$file")
-          done
+          if git diff --quiet -- packages/project/package.json package-lock.json; then
+            exit 0
+          fi
+
+          # Commit the files through the GitHub API, so GitHub signs the commit.
+          # expectedHeadOid rejects the commit if the branch moved since checkout (like --force-with-lease).
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$(git branch --show-current)" \
+            --arg head "$(git rev-parse HEAD)" \
+            --rawfile project <(base64 -w0 packages/project/package.json) \
+            --rawfile lockfile <(base64 -w0 package-lock.json) \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+              variables: {input: {
+                branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                expectedHeadOid: $head,
+                message: {headline: "release: Update peerDependency and lockfile"},
+                fileChanges: {additions: [
+                  {path: "packages/project/package.json", contents: $project},
+                  {path: "package-lock.json", contents: $lockfile}
+                ]}
+              }}
+            }' > "$RUNNER_TEMP/fix-commit.json"
+          gh api graphql --input "$RUNNER_TEMP/fix-commit.json"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
