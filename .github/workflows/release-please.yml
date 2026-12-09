@@ -44,7 +44,6 @@ jobs:
         if: ${{ steps.release.outputs.pr }}
         run: |
           set -ex
-          gh auth setup-git
           gh pr checkout ${{ fromJson(steps.release.outputs.pr).number }}
 
           # Update peer dependency: Release Please doesn't handle circular peerDependencies
@@ -57,14 +56,15 @@ jobs:
           # Regenerate package-lock.json to sync with updated workspace packages
           npm install
 
-          # Commit the change back to the PR branch
-          # Amend the Release Please commit to include our fixes
-          # This keeps the PR clean with a single commit
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add packages/project/package.json package-lock.json
-          git commit --amend --no-edit
-          git push --force-with-lease
+          # Commit the files through the GitHub API (for commit signing)
+          for file in packages/project/package.json package-lock.json; do
+            git diff --quiet -- "$file" && continue
+            gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/$file" --silent \
+              -f branch="$(git branch --show-current)" \
+              -f message="release: Update $file" \
+              -f sha="$(git rev-parse "HEAD:$file")" \
+              -F content=@<(base64 -w0 "$file")
+          done
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
