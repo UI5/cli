@@ -26,7 +26,12 @@ const EMPTY_TOOLCONTENT_SIGNATURE = crypto.createHash("sha256").update("").diges
 // shifts every tool-content digest and invalidates all existing cache entries keyed on it. A missing file
 // folds a marker into the digest and a null stat (which never equals a real tuple), so a deleted tool file
 // still moves the digest and always counts as changed by the record-path reuse check.
-async function computeToolContent(paths) {
+//
+// When the caller already statted the set to decide a recompute is needed (recordToolFiles' reuse check),
+// it passes that map as `knownStats` so this does not stat every file a second time. The reused tuples
+// are the ones the gate compared against, so the persisted baseline stays consistent with the decision to
+// recompute. Omit `knownStats` (the cold/warm path) to stat here.
+async function computeToolContent(paths, knownStats) {
 	const sorted = [...paths].sort();
 	if (sorted.length === 0) {
 		return {signature: EMPTY_TOOLCONTENT_SIGNATURE, stats: Object.create(null)};
@@ -42,7 +47,7 @@ async function computeToolContent(paths) {
 			hash.update("<missing>");
 		}
 		hash.update("\0");
-		stats[filePath] = await statToolFile(filePath);
+		stats[filePath] = knownStats ? knownStats[filePath] ?? null : await statToolFile(filePath);
 	}
 	return {signature: hash.digest("hex"), stats};
 }
@@ -422,11 +427,14 @@ export default class BuildStageCache {
 		// sorted join, so the check is independent of insertion order and of duplicates in the capture.
 		const grew = this.#toolPaths.size > previousSize;
 		// Recompute the digest and baseline when the set grew, or when a stat moved on an otherwise-unchanged
-		// set (a re-executing stage re-recording the same tools whose content changed in-session). The `||`
-		// short-circuits the stat pass when the set grew, since a grown set is recomputed regardless.
-		if (grew || !toolStatsMatch(await statToolFiles(this.#toolPaths), this.#toolStats)) {
+		// set (a re-executing stage re-recording the same tools whose content changed in-session). Stat the
+		// set once: on a grown set the gate is skipped (grew short-circuits the `||`) and computeToolContent
+		// stats during its read; on an unchanged-size set the gate's stats are reused by computeToolContent so
+		// the files are not statted a second time.
+		const freshStats = grew ? undefined : await statToolFiles(this.#toolPaths);
+		if (grew || !toolStatsMatch(freshStats, this.#toolStats)) {
 			this.#toolSetModified = true;
-			const {signature, stats} = await computeToolContent(this.#toolPaths);
+			const {signature, stats} = await computeToolContent(this.#toolPaths, freshStats);
 			this.#toolContentSignature = signature;
 			this.#toolStats = stats;
 		}

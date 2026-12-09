@@ -730,6 +730,37 @@ test.serial("refreshToolContentSignature: a restored cache without a baseline co
 		t.is(restored.getToolContentSignature(), sig, "a re-refresh of unchanged content keeps the digest");
 	});
 
+test.serial("recordToolFiles: re-recording the same set after an in-session content change recomputes once",
+	async (t) => {
+		// A re-executing stage re-records its tools (same paths, no growth). When their content changed in
+		// session, the gate's stat pass sees the move and the digest recomputes. The recompute reuses the
+		// gate's stats rather than statting a second time, so each file is statted exactly once on this path.
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ui5-toolcontent-"));
+		t.teardown(() => fs.rm(dir, {recursive: true, force: true}));
+		const toolFile = path.join(dir, "index.js");
+		await fs.writeFile(toolFile, "v1");
+
+		const cache = new BuildStageCache("test.project", "testTask", false);
+		await cache.recordToolFiles([toolFile]);
+		const sig = cache.getToolContentSignature();
+
+		// The tool's content changes in session (a differently-sized edit the stat gate catches). Spy on
+		// stat across the re-record to prove the recompute path stats the file once, not twice.
+		await fs.writeFile(toolFile, "v2-different-bytes");
+
+		const statSpy = sinon.spy(nodeFs.promises, "stat");
+		try {
+			await cache.recordToolFiles([toolFile]);
+		} finally {
+			statSpy.restore();
+		}
+
+		t.is(statSpy.withArgs(toolFile).callCount, 1,
+			"the file is statted once on the recompute path, not twice");
+		t.not(cache.getToolContentSignature(), sig,
+			"an in-session content change to a re-recorded tool moves the digest");
+	});
+
 test("toCacheObjects/fromCache: persists the digest and per-file stat baseline", async (t) => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ui5-toolcontent-"));
 	t.teardown(() => fs.rm(dir, {recursive: true, force: true}));
