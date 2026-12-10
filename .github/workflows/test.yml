@@ -41,7 +41,7 @@ jobs:
     # This is needed as npm 11 has issues with running "npm ci" on projects that use "overrides"
     - name: Install recent npm version (Node 24 only)
       if: matrix.version == 24
-      run: npm install -g npm@11 && npm --version
+      run: npm install -g npm@11 --ignore-scripts && npm --version
 
     - name: Install dependencies
       run: npm ci
