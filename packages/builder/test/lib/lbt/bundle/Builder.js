@@ -2906,6 +2906,64 @@ test("rewriteDefine (without moduleSourceMap)", async (t) => {
 	t.is(moduleSourceMap, undefined);
 });
 
+test("rewriteDefine (factory with surrounding parentheses)", async (t) => {
+	// This test covers a scenario where the factory function is wrapped in surrounding parentheses.
+	// These parentheses should get preserved BUT
+	// the module name should not be part of them.
+
+	const {rewriteDefine} = __localFunctions__;
+
+	const {moduleContent, moduleSourceMap} = await rewriteDefine({
+		moduleName: "my/test/module.js",
+		moduleContent: "sap.ui.define((function() { return 42; }));",
+		moduleSourceMap: undefined
+	});
+
+	t.is(moduleContent, `sap.ui.predefine("my/test/module", (function() { return 42; }));`);
+	t.is(moduleSourceMap, undefined);
+});
+
+test("rewriteDefine (factory with surrounding parentheses as -dbg module)", async (t) => {
+	const {rewriteDefine} = __localFunctions__;
+
+	const {moduleContent, moduleSourceMap} = await rewriteDefine({
+		moduleName: "my/test/module-dbg.js",
+		moduleContent: "sap.ui.define((function() { return 42; }));",
+		moduleSourceMap: undefined
+	});
+
+	t.is(moduleContent, `sap.ui.predefine("my/test/module-dbg", (function() { return 42; }));`);
+	t.is(moduleSourceMap, undefined);
+});
+
+test("rewriteDefine (factory with surrounding parentheses and dependency array)", async (t) => {
+	const {rewriteDefine} = __localFunctions__;
+
+	const {moduleContent, moduleSourceMap} = await rewriteDefine({
+		moduleName: "my/test/module.js",
+		moduleContent: "sap.ui.define(([\"my/test/dependency\"]), function(dependency) { return dependency; });",
+		moduleSourceMap: undefined
+	});
+
+	t.is(moduleContent,
+		`sap.ui.predefine("my/test/module", (["my/test/dependency"]), function(dependency) { return dependency; });`);
+	t.is(moduleSourceMap, undefined);
+});
+
+test("rewriteDefine (factory with surrounding parentheses and extra comment with another parenthesis)", async (t) => {
+	const {rewriteDefine} = __localFunctions__;
+
+	const {moduleContent, moduleSourceMap} = await rewriteDefine({
+		moduleName: "my/test/module.js",
+		moduleContent: "sap.ui.define /* comment containing '(' */ ((function() { return 42; }));",
+		moduleSourceMap: undefined
+	});
+
+	t.is(moduleContent,
+		`sap.ui.predefine /* comment containing '(' */ ("my/test/module", (function() { return 42; }));`);
+	t.is(moduleSourceMap, undefined);
+});
+
 test("rewriteDefine (with moduleSourceMap)", async (t) => {
 	const {rewriteDefine} = __localFunctions__;
 	const {encode: encodeMappings, decode: decodeMappings} = await import("@jridgewell/sourcemap-codec");

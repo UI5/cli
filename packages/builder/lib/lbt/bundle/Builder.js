@@ -776,7 +776,7 @@ const CALL_SAP_UI_DEFINE = ["sap", "ui", "define"];
 async function rewriteDefine({moduleName, moduleContent, moduleSourceMap}) {
 	let ast;
 	try {
-		ast = parseJS(moduleContent, {range: true});
+		ast = parseJS(moduleContent, {range: true, comment: true});
 	} catch (e) {
 		log.error(`Error while parsing ${moduleName}: ${e.message}`);
 		log.verbose(e.stack);
@@ -799,8 +799,16 @@ async function rewriteDefine({moduleName, moduleContent, moduleSourceMap}) {
 				// asterisk marks the index: sap.ui.define(*)
 				index = defineCall.range[1] - 1;
 			} else {
-				// asterisk marks the index: sap.ui.define(*argument1)
-				index = defineCall.arguments[0].range[0];
+				// Use the first parenthesis as the index:
+				index = moduleContent.indexOf("(", defineCall.callee.range[1]);
+				// Skip parentheses in comments:
+				for (const comment of ast.comments) {
+					if (comment.range[0] <= index && index < comment.range[1]) {
+						index = moduleContent.indexOf("(", comment.range[1]);
+					}
+				}
+				// Insert the module name after that:
+				index++;
 				value += ", ";
 			}
 
