@@ -7,9 +7,9 @@ const log = getLogger("build:helpers:ToolDependencyRecorder");
 /**
  * Records a task's external tool dependencies.
  *
- * A build task may load an external tool to transform content (e.g. buildThemes -> less-openui5,
- * minify -> terser). The tool's version is an input to the build, but the cache never observes it, so a
- * tool change with no @ui5/builder release is a stale cache hit. This recorder observes which module
+ * A build task may load an external tool to transform content. The tool's version is an input to the
+ * build, but the cache never observes it, so a tool change with no @ui5/builder release is a stale cache
+ * hit. This recorder observes which module
  * files a task resolves during execution via {@link module.registerHooks}, so their content can be
  * folded into the stage signature.
  *
@@ -44,7 +44,7 @@ const captureStore = new AsyncLocalStorage();
 // ships as a release that bumps its version and invalidates the cache), or that cannot affect build output
 // at all (logger). Re-tracking their files as tool content would be redundant, so they are excluded.
 // Matched against the file's OWNING package name, so an @ui5-scoped application dependency a task bundles
-// (e.g. @ui5/webcomponents via ui5-tooling-modules) is NOT excluded and is tracked like any other package.
+// is NOT excluded and is tracked like any other package.
 const UI5_TOOLING_BARRIER = new Set(["@ui5/builder", "@ui5/fs", "@ui5/project", "@ui5/logger"]);
 
 /**
@@ -83,8 +83,8 @@ function ensureHookInstalled() {
  * (two segments for an `@scope/name` package), or null when the URL is not under a node_modules.
  *
  * Using the LAST `/node_modules/` means the name is the package that actually ships the file, so a tool
- * nested under a tooling package (e.g. `.../@ui5/builder/node_modules/terser/...`) is attributed to
- * `terser`, not `@ui5/builder`, and stays tracked.
+ * nested under a tooling package's node_modules is attributed to the nested package, not the enclosing
+ * tooling package, and stays tracked.
  *
  * @param {string} fileUrl A file: URL
  * @returns {string|null} The owning package name, or null
@@ -108,9 +108,8 @@ function packageNameOf(fileUrl) {
  *
  * The file must live under a node_modules (an installed package), and its owning package must not be a UI5
  * tooling package already covered by the build signature ({@link UI5_TOOLING_BARRIER}). Only the UI5
- * *tooling* packages are barriers: a dependency in the `@ui5` scope that a task bundles (e.g.
- * `@ui5/webcomponents`) is tracked like any other package, so a version or entry change to it still moves
- * the stage's tool-content digest.
+ * *tooling* packages are barriers: a dependency in the `@ui5` scope that a task bundles is tracked like
+ * any other package, so a version or entry change to it still moves the stage's tool-content digest.
  *
  * @param {string} fileUrl A file: URL
  * @returns {boolean}

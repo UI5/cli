@@ -20,7 +20,7 @@ const EMPTY_TOOLCONTENT_SIGNATURE = crypto.createHash("sha256").update("").diges
 // Content-hashes a set of tool files into one digest and captures each file's [mtimeMs, size, inode] for
 // the record-path reuse check (recordToolFiles). Full-refresh, like root: the whole set is hashed (no
 // per-file delta), so any change re-runs the stage. Reads asynchronously so a large tool set (a whole
-// package tree, e.g. jsdoc's hundreds of files) does not block the event loop; the reads are sequential
+// package tree) does not block the event loop; the reads are sequential
 // rather than a Promise.all fan-out, to stay well under the open-file-descriptor limit on a big tree. The
 // hash update sequence (path, NUL, content-or-marker, NUL) is a stage-cache-key invariant: any change to it
 // shifts every tool-content digest and invalidates all existing cache entries keyed on it. A missing file
@@ -402,8 +402,8 @@ export default class BuildStageCache {
 	 *   tool is already loaded observes nothing.
 	 * - A **strict-subset** capture means the hook was partially blind: a second `import()`/`require` of an
 	 *   already-loaded module re-fires only for the module's entry, not for the subtree the first load
-	 *   resolved. So a subtree-tracked tool (e.g. `enhanceManifest` -> `semver`, ~47 files on the cold load)
-	 *   re-captures as just its entry on a mid-session re-run.
+	 *   resolved. So a tool whose cold load resolves a subtree of files re-captures as just its entry on a
+	 *   mid-session re-run.
 	 *
 	 * Replacing the set on either would degrade a subtree-tracked tool to entry level and flip the signature
 	 * across builds. Growing-only is fail-safe: at worst a tool a task genuinely stopped using stays tracked
@@ -449,12 +449,11 @@ export default class BuildStageCache {
 	 *
 	 * Re-reads the recorded files every build and recomputes the digest. A stat-only short-circuit was
 	 * removed here: a [mtimeMs, size, inode] match is not proof the bytes are unchanged (a timestamp-
-	 * preserving writer, e.g. tar -x, rsync -t, cp -p, git checkout of a committed mtime, or a coarse-mtime
-	 * filesystem, keeps the tuple identical across an in-place same-size edit), and a stale tool served from
-	 * cache is silent. This matches {@link isResourceUnchanged}, which also treats the content hash as the
-	 * authority and never trusts the stat tuple on its own. The recorded tool set is small for every shipped
-	 * task (the large trees, terser/less-openui5/jsdoc, are tracked at version level: entry + package.json),
-	 * so the re-read is a few milliseconds per stage. The stage is flagged for persistence only when the
+	 * preserving writer or a coarse-mtime filesystem keeps the tuple identical across an in-place same-size
+	 * edit), and a stale tool served from cache is silent. This matches {@link isResourceUnchanged}, which
+	 * also treats the content hash as the authority and never trusts the stat tuple on its own. The recorded
+	 * tool set is small for every shipped task (the large tool trees are tracked at version level: entry +
+	 * package.json), so the re-read is a few milliseconds per stage. The stage is flagged for persistence only when the
 	 * digest actually moved, so an unchanged tool does not churn the cache.
 	 *
 	 * @public

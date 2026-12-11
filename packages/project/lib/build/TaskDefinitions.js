@@ -101,8 +101,7 @@ export default class TaskDefinitions {
 		if (!taskDef.descriptorPromise) {
 			taskDef.descriptorPromise = (async () => {
 				// Bracket the task module's one-and-only load (memoized here) to capture the external tool
-				// files it resolves at module-load time, i.e. its top-level imports: generateLibraryManifest
-				// -> manifestCreator -> xml2js/semver, transformBootstrapHtml -> cheerio, and so on. These
+				// files it resolves at module-load time, i.e. its top-level imports. These
 				// resolve before any per-stage execution window, so the step/task runner's window never sees
 				// them; the runner folds this set into the task's stage signature instead (via
 				// taskDef.loadTimeToolFiles). A build with no new @ui5/builder release that bumps such a tool
