@@ -85,7 +85,7 @@
 		"yesno": "^0.4.0"
 	},
 	"peerDependencies": {
-		"@ui5/builder": "^5.0.0-alpha.16"
+		"@ui5/builder": "^5.0.0-alpha.17"
 	},
 	"peerDependenciesMeta": {
 		"@ui5/builder": {
