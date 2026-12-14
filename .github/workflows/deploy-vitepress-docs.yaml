@@ -16,9 +16,6 @@ env:
     DOC_VERSION: v5
     DOC_ALIAS: next
     REPO_NAME: ${{ github.event.repository.name }}
-    # Commit author display only; publishing authenticates with GITHUB_TOKEN.
-    GIT_COMMITTER_NAME: "OpenUI5 Bot"
-    GIT_COMMITTER_EMAIL: "openui5@sap.com"
 
 jobs:
     build-docs:
@@ -85,7 +82,7 @@ jobs:
         name: Publish
         needs: build-docs
         if: github.ref == 'refs/heads/main'
-        # Shared with v4; hold the lock from checkout through push.
+        # Shared with v4; hold the lock from checkout through publication.
         concurrency:
             group: gh-pages-publication
             cancel-in-progress: false
@@ -95,7 +92,7 @@ jobs:
             name: docs-publish
             url: https://ui5.github.io/cli/${{ env.DOC_VERSION }}/
         permissions:
-            contents: write # Push generated documentation to gh-pages.
+            contents: write # Commit generated documentation to gh-pages.
         steps:
             - name: Checkout latest gh-pages
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,12 +145,29 @@ jobs:
             - name: Publish gh-pages
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  DOCS_TEMP_BRANCH: ci/docs-publish-${{ github.run_id }}-${{ github.run_attempt }}
               run: |
-                  if ! git diff --cached --quiet; then
-                    gh auth setup-git
-                    git config --local user.email "$GIT_COMMITTER_EMAIL"
-                    git config --local user.name "$GIT_COMMITTER_NAME"
-                    git commit -m "Update $DOC_VERSION documentation"
-                    # Never rewrite history; reject unexpected concurrent writers.
-                    git push origin HEAD:gh-pages
+                  # Load trusted code from the workflow commit, not gh-pages or the build artifact.
+                  gh api "repos/$GITHUB_REPOSITORY/contents/scripts/publish-docs.mjs?ref=$GITHUB_SHA" \
+                    -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/publish-docs.mjs"
+                  node "$RUNNER_TEMP/publish-docs.mjs" "$DOC_VERSION"
+
+
+            - name: Clean up temporary publication branches
+              if: always()
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  # The shared publication lock covers cleanup in both main and v4.
+                  # Also remove leftovers from interrupted runs, including after a no-op publication.
+                  if ! gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/ci/docs-publish-" \
+                    --jq '.[] | .ref | select(test("^refs/heads/ci/docs-publish-[0-9]+-[0-9]+$"))' \
+                    > "$RUNNER_TEMP/docs-temporary-refs"; then
+                    echo "::warning::Temporary branch cleanup could not list refs; the next publication will retry."
+                    exit 0
                   fi
+                  while IFS= read -r ref; do
+                    if ! gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/$ref"; then
+                      echo "::warning::Could not delete $ref; the next publication will retry."
+                    fi
+                  done < "$RUNNER_TEMP/docs-temporary-refs"
