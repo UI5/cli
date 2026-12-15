@@ -19,6 +19,6 @@
 	},
 	"devDependencies": {
 		"eslint": "^10.16.0",
-		"js-yaml": "^5.5.0"
+		"js-yaml": "^5.6.0"
 	}
 }
