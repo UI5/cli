@@ -1,5 +1,7 @@
 import {getLogger} from "@ui5/logger";
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import {isDeepStrictEqual} from "node:util";
 import ResourceRequestManager from "./ResourceRequestManager.js";
 import TaskInputSet from "./index/TaskInputSet.js";
 import {createStageSignature} from "./stageSignature.js";
@@ -9,6 +11,92 @@ const log = getLogger("build:cache:BuildStageCache");
 // list. Both root request sets are empty for every stage of a standard build (no shipped builder task
 // reads through getRootReader), so getRootSignature returns this constant instead of re-hashing.
 const EMPTY_ROOT_SIGNATURE = crypto.createHash("sha256").update("").digest("hex");
+
+// Tool-content signature of a stage that loaded no tracked external tool: the
+// sha256 digest of an empty input. Returned as a stable constant so every tool-free stage (the common
+// case) folds the same value and existing cache behavior is unperturbed.
+const EMPTY_TOOLCONTENT_SIGNATURE = crypto.createHash("sha256").update("").digest("hex");
+
+// Content-hashes a set of tool files into one digest and captures each file's [mtimeMs, size, inode] for
+// the record-path reuse check (recordToolFiles). Full-refresh, like root: the whole set is hashed (no
+// per-file delta), so any change re-runs the stage. Reads asynchronously so a large tool set (a whole
+// package tree) does not block the event loop; the reads are sequential
+// rather than a Promise.all fan-out, to stay well under the open-file-descriptor limit on a big tree. The
+// hash update sequence (path, NUL, content-or-marker, NUL) is a stage-cache-key invariant: any change to it
+// shifts every tool-content digest and invalidates all existing cache entries keyed on it. A missing file
+// folds a marker into the digest and a null stat (which never equals a real tuple), so a deleted tool file
+// still moves the digest and always counts as changed by the record-path reuse check.
+//
+// When the caller already statted the set to decide a recompute is needed (recordToolFiles' reuse check),
+// it passes that map as `knownStats` so this does not stat every file a second time. The reused tuples
+// are the ones the gate compared against, so the persisted baseline stays consistent with the decision to
+// recompute. Omit `knownStats` (the cold/warm path) to stat here.
+async function computeToolContent(paths, knownStats) {
+	const sorted = [...paths].sort();
+	if (sorted.length === 0) {
+		return {signature: EMPTY_TOOLCONTENT_SIGNATURE, stats: Object.create(null)};
+	}
+	const hash = crypto.createHash("sha256");
+	const stats = Object.create(null);
+	for (const filePath of sorted) {
+		hash.update(filePath);
+		hash.update("\0");
+		try {
+			hash.update(await fs.readFile(filePath));
+		} catch {
+			hash.update("<missing>");
+		}
+		hash.update("\0");
+		stats[filePath] = knownStats ? knownStats[filePath] ?? null : await statToolFile(filePath);
+	}
+	return {signature: hash.digest("hex"), stats};
+}
+
+// Stats one tool file for the record-path reuse check, returning [mtimeMs, size, inode], or null if it
+// cannot be statted (e.g. a deleted tool file). A null never equals a real tuple, so a missing file always
+// counts as changed and forces a recompute.
+async function statToolFile(filePath) {
+	try {
+		const {mtimeMs, size, ino} = await fs.stat(filePath);
+		return [mtimeMs, size, ino];
+	} catch {
+		return null;
+	}
+}
+
+// Stats a set of tool files into a path -> [mtimeMs, size, inode] | null map, without reading their bytes.
+// Used by the record-path reuse check (recordToolFiles) to skip a recompute when a re-executing stage's
+// tool set is unchanged. stat holds no file descriptor open, so the files are statted in parallel.
+async function statToolFiles(paths) {
+	const stats = Object.create(null);
+	await Promise.all([...paths].sort().map(async (filePath) => {
+		stats[filePath] = await statToolFile(filePath);
+	}));
+	return stats;
+}
+
+// Whether a freshly-statted set matches the baseline the digest was last computed against: the same paths,
+// each with an identical [mtimeMs, size, inode] tuple and no null (missing) entry. Mirrors the root
+// HashTree's isResourceUnchanged signals, a size, inode, or mtime difference falls to the content tier. The
+// inode check is the soundness anchor: every realistic tool change (npm install/ci, patch-package, a
+// relinked file:) replaces the file and moves its inode, so it re-hashes; mtime catches an in-place edit.
+function toolStatsMatch(current, baseline) {
+	const currentPaths = Object.keys(current);
+	const baselinePaths = Object.keys(baseline);
+	if (currentPaths.length === 0 || currentPaths.length !== baselinePaths.length) {
+		return false;
+	}
+	for (const filePath of currentPaths) {
+		const now = current[filePath];
+		const was = baseline[filePath];
+		// A null (a file that could not be statted) on either side never matches, so a missing file always
+		// forces a recompute.
+		if (!now || !was || !isDeepStrictEqual(now, was)) {
+			return false;
+		}
+	}
+	return true;
+}
 
 // Serialized form of an empty, unmodified request manager. Restoring a root manager from this (rather
 // than constructing a fresh one) marks it clean, so a stage that recorded no root reads is not
@@ -67,6 +155,23 @@ export default class BuildStageCache {
 	// that toCacheObjects/hasNewOrModifiedCacheEntries know it must be persisted.
 	#inputSetModified = false;
 
+	// Absolute paths of the external tool files this stage loaded during its last execution, held as a Set
+	// so the list cannot carry duplicates however it is assembled. Only the path list is persisted (as a
+	// sorted array); the content digest is recomputed from disk so a tool whose content changed (a version
+	// bump, a patch, a relinked file:) misses the cached stage. Mirrors the root model: a single
+	// full-refresh digest, no per-file delta.
+	#toolPaths;
+	#toolContentSignature;
+	// Per-file [mtimeMs, size, inode] (or null for a missing file) captured when the digest was last
+	// computed, keyed by path. The record-path reuse check (recordToolFiles) compares a fresh stat against
+	// this to skip a recompute when a re-executing stage's tool set is unchanged. The warm lookup
+	// (refreshToolContentSignature) does not use it: it always re-reads, because a matching tuple is not
+	// proof the bytes are unchanged.
+	#toolStats;
+	// Whether the recorded tool path list changed since it was restored/recorded, so toCacheObjects/
+	// hasNewOrModifiedCacheEntries know it must be persisted.
+	#toolSetModified = false;
+
 	/**
 	 * Creates a new BuildStageCache instance
 	 *
@@ -80,9 +185,13 @@ export default class BuildStageCache {
 	 * @param {TaskInputSet} [inputSet] Optional pre-existing task input set from cache
 	 * @param {{gitignore: ResourceRequestManager, noGitignore: ResourceRequestManager}} [rootRequestManagers]
 	 * 	Optional pre-existing root request managers from cache, keyed by useGitignore
+	 * @param {string[]} [toolPaths] Optional pre-existing tool file paths from cache
+	 * @param {object} [toolStats] Optional pre-existing per-file stat baseline from cache
+	 * 	(path -> [mtimeMs, size, inode] | null)
+	 * @param {string} [toolContentSignature] Optional pre-existing tool-content digest from cache
 	 */
 	constructor(projectName, stageId, stepBased, projectRequestManager, dependencyRequestManager,
-		inputSet, rootRequestManagers) {
+		inputSet, rootRequestManagers, toolPaths, toolStats, toolContentSignature) {
 		this.#projectName = projectName;
 		this.#stageId = stageId;
 		this.#stepBased = stepBased;
@@ -94,6 +203,13 @@ export default class BuildStageCache {
 		this.#dependencyRequestManager = dependencyRequestManager ??
 			new ResourceRequestManager(projectName, stageId, stepBased);
 		this.#inputSet = inputSet ?? new TaskInputSet();
+		// Tool paths, the stat baseline, and the digest are restored from cache (or empty/default for a fresh
+		// stage). refreshToolContentSignature re-validates the digest from disk per build (see there), using
+		// the restored stat baseline to skip re-reading unchanged files; it cannot run in this synchronous
+		// constructor because the stat/read is async.
+		this.#toolPaths = new Set(toolPaths ?? []);
+		this.#toolStats = toolStats ?? Object.create(null);
+		this.#toolContentSignature = toolContentSignature ?? EMPTY_TOOLCONTENT_SIGNATURE;
 		// Root requests use full-refresh signatures, not the differential deltas project and dependency
 		// requests use: a changed root file re-runs the whole stage rather than a differential update.
 		// This fits the current use case, tracking a few root config files such as tsconfig.json. A
@@ -123,11 +239,13 @@ export default class BuildStageCache {
 	 * @param {object} [options.inputSet] Cached stage input set data
 	 * @param {object} [options.rootRequests] Cached useGitignore:true root request manager data
 	 * @param {object} [options.rootNoGitignoreRequests] Cached useGitignore:false root request manager data
+	 * @param {object} [options.toolContentRequests] Cached tool-content data
+	 *   ({paths: string[], signature: string, stats: object})
 	 * @returns {BuildStageCache} Restored stage cache instance
 	 */
 	static fromCache({
 		projectName, stageId, stepBased, projectRequests, dependencyRequests,
-		inputSet, rootRequests, rootNoGitignoreRequests,
+		inputSet, rootRequests, rootNoGitignoreRequests, toolContentRequests,
 	}) {
 		const projectRequestManager = ResourceRequestManager.fromCache(projectName, stageId,
 			stepBased, projectRequests);
@@ -143,8 +261,16 @@ export default class BuildStageCache {
 				projectName, `${stageId}#root-no-gitignore`, false,
 				rootNoGitignoreRequests ?? emptyRequestManagerCache()),
 		};
+		// Tool-content metadata is optional: absent for stages that loaded no tracked tool, and absent in
+		// caches written before tool tracking existed. The stat baseline and digest are also absent in older
+		// caches; a missing baseline just means the record-path reuse check recomputes once, and a missing
+		// digest is recomputed by the first warm build anyway.
+		const toolPaths = toolContentRequests?.paths;
+		const toolStats = toolContentRequests?.stats;
+		const toolContentSignature = toolContentRequests?.signature;
 		return new BuildStageCache(projectName, stageId, stepBased,
-			projectRequestManager, dependencyRequestManager, TaskInputSet.fromCache(inputSet), rootRequestManagers);
+			projectRequestManager, dependencyRequestManager, TaskInputSet.fromCache(inputSet),
+			rootRequestManagers, toolPaths, toolStats, toolContentSignature);
 	}
 
 	// ===== METADATA ACCESS =====
@@ -186,7 +312,8 @@ export default class BuildStageCache {
 			this.#dependencyRequestManager.hasNewOrModifiedCacheEntries() ||
 			this.#rootRequestManagers.gitignore.hasNewOrModifiedCacheEntries() ||
 			this.#rootRequestManagers.noGitignore.hasNewOrModifiedCacheEntries() ||
-			this.#inputSetModified;
+			this.#inputSetModified ||
+			this.#toolSetModified;
 	}
 
 	/**
@@ -259,6 +386,119 @@ export default class BuildStageCache {
 			return EMPTY_ROOT_SIGNATURE;
 		}
 		return crypto.createHash("sha256").update(signatures.sort().join("\0")).digest("hex");
+	}
+
+	/**
+	 * Records the external tool files this stage loaded during execution by **unioning** them into the
+	 * recorded set, then recomputes the tool-content digest from the set's current on-disk content. Marks
+	 * the stage for persistence if the recorded path list grew (the path list, the digest, and the stat
+	 * baseline are what is persisted; the digest is re-validated on the next build by refreshToolContentSignature).
+	 *
+	 * The set only grows, never shrinks. Two shapes of capture undercount the real tool set, and neither is
+	 * evidence a tool was dropped:
+	 *
+	 * - An **empty** capture means the resolve hook was blind: a cached CJS require (or an already-
+	 *   instantiated static import) does not re-fire the hook, so a stage that re-runs after its in-process
+	 *   tool is already loaded observes nothing.
+	 * - A **strict-subset** capture means the hook was partially blind: a second `import()`/`require` of an
+	 *   already-loaded module re-fires only for the module's entry, not for the subtree the first load
+	 *   resolved. So a tool whose cold load resolves a subtree of files re-captures as just its entry on a
+	 *   mid-session re-run.
+	 *
+	 * Replacing the set on either would degrade a subtree-tracked tool to entry level and flip the signature
+	 * across builds. Growing-only is fail-safe: at worst a tool a task genuinely stopped using stays tracked
+	 * and triggers a spurious stage re-run. A genuinely changed tool set is re-established from an empty
+	 * baseline on a fresh process (restored paths are keyed by the build signature; a new @ui5/builder
+	 * release rekeys them, and a custom task's own code is outside this tracking either way).
+	 *
+	 * @public
+	 * @param {string[]} [toolFiles] Absolute paths of the tool files observed during execution
+	 * @returns {Promise<void>}
+	 */
+	async recordToolFiles(toolFiles = []) {
+		if (toolFiles.length === 0) {
+			return;
+		}
+		const previousSize = this.#toolPaths.size;
+		for (const filePath of toolFiles) {
+			this.#toolPaths.add(filePath);
+		}
+		// The set only grows (add never removes), so a larger size means new files entered. Membership, not a
+		// sorted join, so the check is independent of insertion order and of duplicates in the capture.
+		const grew = this.#toolPaths.size > previousSize;
+		// Recompute the digest and baseline when the set grew, or when a stat moved on an otherwise-unchanged
+		// set (a re-executing stage re-recording the same tools whose content changed in-session). Stat the
+		// set once: on a grown set the gate is skipped (grew short-circuits the `||`) and computeToolContent
+		// stats during its read; on an unchanged-size set the gate's stats are reused by computeToolContent so
+		// the files are not statted a second time.
+		const freshStats = grew ? undefined : await statToolFiles(this.#toolPaths);
+		if (grew || !toolStatsMatch(freshStats, this.#toolStats)) {
+			this.#toolSetModified = true;
+			const {signature, stats} = await computeToolContent(this.#toolPaths, freshStats);
+			this.#toolContentSignature = signature;
+			this.#toolStats = stats;
+		}
+	}
+
+	/**
+	 * Re-validates the tool-content digest against the current on-disk state of the recorded tool files,
+	 * leaving the recorded path list untouched. Mirrors {@link #refreshRootIndices}: ProjectBuildCache
+	 * calls it once per build (from validateCache) so the digest reflects an in-session tool change (a
+	 * version bump, a patch, a relinked file:) in a long-running build server, where this stage cache
+	 * persists across builds and would otherwise keep the digest it was restored with.
+	 *
+	 * Re-reads the recorded files every build and recomputes the digest. A stat-only short-circuit was
+	 * removed here: a [mtimeMs, size, inode] match is not proof the bytes are unchanged (a timestamp-
+	 * preserving writer or a coarse-mtime filesystem keeps the tuple identical across an in-place same-size
+	 * edit), and a stale tool served from cache is silent. This matches {@link isResourceUnchanged}, which
+	 * also treats the content hash as the authority and never trusts the stat tuple on its own. The recorded
+	 * tool set is small for every shipped task (the large tool trees are tracked at version level: entry +
+	 * package.json), so the re-read is a few milliseconds per stage. The stage is flagged for persistence only when the
+	 * digest actually moved, so an unchanged tool does not churn the cache.
+	 *
+	 * @public
+	 * @returns {Promise<void>}
+	 */
+	async refreshToolContentSignature() {
+		if (!this.hasToolContent()) {
+			this.#toolContentSignature = EMPTY_TOOLCONTENT_SIGNATURE;
+			this.#toolStats = Object.create(null);
+			return;
+		}
+		const previousSignature = this.#toolContentSignature;
+		const {signature, stats} = await computeToolContent(this.#toolPaths);
+		this.#toolContentSignature = signature;
+		this.#toolStats = stats;
+		// Persist only on a real change: an unchanged tool recomputes to the same digest, so flagging it
+		// every build would re-write the cache for every tool-tracking stage on every build.
+		if (signature !== previousSignature) {
+			this.#toolSetModified = true;
+		}
+	}
+
+	/**
+	 * Whether this stage loaded any tracked external tool files.
+	 *
+	 * @public
+	 * @returns {boolean}
+	 */
+	hasToolContent() {
+		return this.#toolPaths.size > 0;
+	}
+
+	/**
+	 * Returns the content digest of the external tool files this stage loaded, folded into the stage
+	 * signature so a tool content change (version bump, patch, relinked file:) misses the cached stage.
+	 * A stage that loaded no tracked tool yields a stable empty digest that stays constant across builds.
+	 *
+	 * Unlike project and dependency components this is not delta-tracked: the digest is one value, so any
+	 * tool change re-runs the whole stage (the tool's content is a stage-level input).
+	 *
+	 * @public
+	 * @returns {string} Tool-content signature
+	 */
+	getToolContentSignature() {
+		return this.#toolContentSignature;
 	}
 
 	/**
@@ -380,8 +620,8 @@ export default class BuildStageCache {
 	/**
 	 * Builds this stage's exact-match signatures from the current index state: the cartesian product of
 	 * the recorded project-request signatures with the recorded dependency-request signatures, each
-	 * paired with the stage's current non-resource input signature and root signature into a full
-	 * [project, dependency, input, root] tuple.
+	 * paired with the stage's current non-resource input signature, root signature, and tool-content
+	 * signature into a full [project, dependency, input, root, toolContent] tuple.
 	 *
 	 * This is the single definition of the stage-signature composition. The delta path in
 	 * {@link @ui5/project/build/cache/ProjectBuildCache} pairs a changed project/dependency signature
@@ -397,11 +637,12 @@ export default class BuildStageCache {
 	getStageSignatures(resolveInputValue) {
 		const inputSignature = this.getInputSignature(resolveInputValue);
 		const rootSignature = this.getRootSignature();
+		const toolContentSignature = this.getToolContentSignature();
 		const signatures = [];
 		for (const projectSignature of this.getProjectIndexSignatures()) {
 			for (const dependencySignature of this.getDependencyIndexSignatures()) {
 				signatures.push(createStageSignature(
-					[projectSignature, dependencySignature, inputSignature, rootSignature]));
+					[projectSignature, dependencySignature, inputSignature, rootSignature, toolContentSignature]));
 			}
 		}
 		return signatures;
@@ -436,12 +677,15 @@ export default class BuildStageCache {
 	 *   Root resource requests, keyed by the useGitignore flag they were read with
 	 * @param {function(boolean): module:@ui5/fs.AbstractReader} [options.getRootReader]
 	 *   Factory returning a project root reader for the given useGitignore flag
+	 * @param {string[]} [options.toolFilesRecording]
+	 *   Absolute paths of external tool files the stage loaded during execution
 	 * @returns {Promise<string[]>}
-	 *   Array containing [projectSignature, dependencySignature, inputSignature, rootSignature]
+	 *   Array containing [projectSignature, dependencySignature, inputSignature, rootSignature,
+	 *   toolContentSignature]
 	 */
 	async recordRequests({
 		projectRequestRecording, dependencyRequestRecording, projectReader, dependencyReader,
-		inputRecording = [], rootRequestRecording, getRootReader,
+		inputRecording = [], rootRequestRecording, getRootReader, toolFilesRecording,
 	}) {
 		const {
 			setId: projectReqSetId, signature: projectReqSignature
@@ -489,7 +733,12 @@ export default class BuildStageCache {
 			]);
 		}
 
-		return [projectReqSignature, dependencyReqSignature, this.#inputSet.getSignature(), this.getRootSignature()];
+		// Record the external tool files this stage loaded and recompute the tool-content digest from
+		// their current content.
+		await this.recordToolFiles(toolFilesRecording);
+
+		return [projectReqSignature, dependencyReqSignature, this.#inputSet.getSignature(),
+			this.getRootSignature(), this.getToolContentSignature()];
 	}
 
 	/**
@@ -502,7 +751,7 @@ export default class BuildStageCache {
 	 * @public
 	 * @returns {Array<object|undefined>} Array containing
 	 *   [projectCacheObject, dependencyCacheObject, inputCacheObject,
-	 *    rootCacheObject, rootNoGitignoreCacheObject]
+	 *    rootCacheObject, rootNoGitignoreCacheObject, toolContentCacheObject]
 	 */
 	toCacheObjects() {
 		const {gitignore, noGitignore} = this.#rootRequestManagers;
@@ -515,6 +764,14 @@ export default class BuildStageCache {
 			// metadata, keeping a stage without root reads free of root rows.
 			gitignore.hasRequests() || gitignore.wasCleared() ? gitignore.toCacheObject() : undefined,
 			noGitignore.hasRequests() || noGitignore.wasCleared() ? noGitignore.toCacheObject() : undefined,
+			// Persist the tool path list, the digest, and the per-file stat baseline for a stage that loaded
+			// a tracked tool. The baseline lets the record-path reuse check (recordToolFiles) skip a recompute
+			// when a re-executing stage's tool set is unchanged. A stage with no tool content writes no
+			// tool-content row.
+			this.#toolPaths.size ?
+				{paths: [...this.#toolPaths].sort(), signature: this.#toolContentSignature,
+					stats: this.#toolStats} :
+				undefined,
 		];
 	}
 }
