@@ -7,6 +7,7 @@ import {
 	createFlatReader
 } from "@ui5/fs/resourceFactory";
 import {quantizeTime} from "./quantizeTime.js";
+import {recordExternalToolFiles} from "./ToolDependencyRecorder.js";
 
 /**
  * Convenience functions for UI5 tasks.
@@ -290,6 +291,27 @@ class TaskUtil {
 	 */
 	registerCleanupTask(callback) {
 		return this._projectBuildContext.registerCleanupTask(callback);
+	}
+
+	/**
+	 * Report external tool files a task loaded in a realm the main-thread build-cache recorder cannot
+	 * observe, so their content is folded into the stage's tool-content signature. A task that offloads a
+	 * tool to a worker thread (the realm's module resolutions are invisible here) captures the tool's
+	 * resolved <code>file:</code> URLs in that realm and passes them here, so a change to the tool or any of
+	 * its transitive dependencies invalidates the stage instead of serving a stale cache hit.
+	 *
+	 * Only effective while the task's build-cache capture window is open (during task execution); a call
+	 * outside it is a no-op. The reported files are unioned into the stage's recorded tool set and never
+	 * shrink it, matching how the main-thread hook records in-process tool loads.
+	 *
+	 * This method is internal to the standard tasks. It is intentionally absent from the custom task
+	 * interface; tracking a custom task's own worker tool is a separate follow-up (CPOUI5FOUNDATION-1396).
+	 *
+	 * @param {string[]} fileUrls Resolved <code>file:</code> URLs of the tool files observed in the other realm
+	 * @private
+	 */
+	recordToolDependencies(fileUrls) {
+		recordExternalToolFiles(fileUrls);
 	}
 
 	/**

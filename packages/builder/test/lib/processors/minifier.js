@@ -55,9 +55,14 @@ ${SOURCE_MAPPING_URL}=test.controller.js.map`;
 	t.deepEqual(await sourceMapResource.getString(), expectedSourceMap, "Correct source map content");
 });
 
-test("Basic minifier with taskUtil and useWorkers: true", async (t) => {
+// Serial: the worker-pool tests share a module-level pool in minifier.js, and the worker reports its
+// resolved tool files once per realm (takeCapturedToolFiles clears the accumulator). Running this first on a
+// fresh pool guarantees its single exec observes the terser subtree, and its cleanup terminates the pool
+// before the saturation test below enqueues 50 execs across every worker.
+test.serial("Basic minifier with taskUtil and useWorkers: true", async (t) => {
 	const taskUtilMock = {
-		registerCleanupTask: sinon.stub()
+		registerCleanupTask: sinon.stub(),
+		recordToolDependencies: sinon.stub()
 	};
 	const content = `/*!
  * \${copyright}
@@ -110,12 +115,23 @@ ${SOURCE_MAPPING_URL}=test.controller.js.map`;
 	// Call to registerCleanupTask indicates worker pool was used
 	t.is(taskUtilMock.registerCleanupTask.callCount, 1, "taskUtil#registerCleanupTask got called once");
 
+	// The worker reports the terser files it resolved in its realm (its subtree), which the task folds into
+	// the stage's tool-content signature so a terser change, including a transitive-dependency bump,
+	// invalidates the cache. A fresh worker pool resolves the subtree on this first execution.
+	t.true(taskUtilMock.recordToolDependencies.callCount >= 1,
+		"taskUtil#recordToolDependencies got called to report the worker tool files");
+	const reportedToolFiles = taskUtilMock.recordToolDependencies.getCall(0).args[0];
+	t.true(reportedToolFiles.some((url) => /\/node_modules\/terser\//.test(url)),
+		"the reported set contains terser files");
+	t.true(reportedToolFiles.length > 1,
+		"more than a single entry is reported, so terser is tracked at subtree level, not version level");
+
 	// Ensure to call cleanup task so that workerpool is terminated - otherwise the test will time out!
 	const cleanupTask = taskUtilMock.registerCleanupTask.getCall(0).args[0];
 	await cleanupTask();
 });
 
-test("Basic minifier with taskUtil and unexpected termination of the workerpool", async (t) => {
+test.serial("Basic minifier with taskUtil and unexpected termination of the workerpool", async (t) => {
 	const taskUtilMock = {
 		registerCleanupTask: sinon.stub().callsFake((cb) => {
 			// Terminate the workerpool in a timeout, so that

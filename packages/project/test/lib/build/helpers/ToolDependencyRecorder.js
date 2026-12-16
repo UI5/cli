@@ -3,7 +3,7 @@ import {createRequire} from "node:module";
 import path from "node:path";
 import {fileURLToPath, pathToFileURL} from "node:url";
 import {
-	beginCapture, runWithCapture, endCapture, shareToolFiles, isToolFile,
+	beginCapture, runWithCapture, endCapture, recordExternalToolFiles, shareToolFiles, isToolFile,
 } from "../../../../lib/build/helpers/ToolDependencyRecorder.js";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -67,6 +67,36 @@ test.serial("a resolution outside any capture scope is not recorded", (t) => {
 	const files = endCapture(capture);
 
 	t.deepEqual(files, [], "a resolution fired outside the capture scope is not attributed to it");
+});
+
+test("recordExternalToolFiles adds reported file: URLs to the active capture, folding package.json", (t) => {
+	// A worker tool reports the file: URLs it resolved in its own realm; recordExternalToolFiles injects
+	// them into the active capture as if the main-thread hook had seen them, so a subtree (entry + a deeper
+	// file) is tracked, not just the entry.
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		recordExternalToolFiles([
+			"file:///app/node_modules/worker-tool/dist/bundle.js",
+			"file:///app/node_modules/worker-tool/lib/dep.js",
+		]);
+	});
+	const files = endCapture(capture);
+
+	t.true(files.some((f) => f.endsWith(path.join("worker-tool", "dist", "bundle.js"))),
+		"a reported worker-tool file is captured");
+	t.true(files.some((f) => f.endsWith(path.join("worker-tool", "lib", "dep.js"))),
+		"a reported transitive file is captured, so the subtree (not just the entry) is tracked");
+	t.true(files.some((f) => f.endsWith(path.join("worker-tool", "package.json"))),
+		"the package's package.json is folded in like any observed resolution");
+});
+
+test("recordExternalToolFiles outside any capture scope is a no-op", (t) => {
+	// Mirrors the hook: a resolution reported with no active scope has nowhere to go and is dropped.
+	const capture = beginCapture();
+	recordExternalToolFiles(["file:///app/node_modules/worker-tool/dist/bundle.js"]);
+	const files = endCapture(capture);
+
+	t.deepEqual(files, [], "a report fired outside the capture scope is not attributed to it");
 });
 
 test("shareToolFiles memoizes a non-empty set and recalls it for a blind capture", (t) => {

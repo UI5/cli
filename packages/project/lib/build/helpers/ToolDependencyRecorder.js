@@ -149,6 +149,29 @@ export function runWithCapture(capture, fn) {
 }
 
 /**
+ * Adds externally observed tool files to the capture scope currently running, as if the resolve hook had
+ * seen them. A build task whose tool loads in a realm the main-thread hook cannot observe (a worker thread)
+ * captures the tool's resolutions in that realm and reports the resolved `file:` URLs back here, so the
+ * stage's tool-content signature covers the tool's subtree rather than only its main-thread-resolved entry.
+ *
+ * The URLs are the same shape the hook records (`file:` URLs from a resolution's `result.url`), so
+ * {@link endCapture} filters and folds them identically. A call outside any capture scope is a no-op, the
+ * same as a resolution the hook sees outside a scope.
+ *
+ * @public
+ * @param {string[]} fileUrls Resolved `file:` URLs observed outside this realm (e.g. reported by a worker)
+ */
+export function recordExternalToolFiles(fileUrls) {
+	const capture = captureStore.getStore();
+	if (!capture) {
+		return;
+	}
+	for (const url of fileUrls) {
+		capture.add(url);
+	}
+}
+
+/**
  * Derives the `package.json` URL of the package a tool file belongs to.
  *
  * The resolver reads a package's `package.json` as metadata, but the tool never `import`s it, so it is
