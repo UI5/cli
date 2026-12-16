@@ -73,11 +73,12 @@ test("recordExternalToolFiles adds reported file: URLs to the active capture, fo
 	// A worker tool reports the file: URLs it resolved in its own realm; recordExternalToolFiles injects
 	// them into the active capture as if the main-thread hook had seen them, so a subtree (entry + a deeper
 	// file) is tracked, not just the entry.
+	const toolDir = path.resolve(dirname, "nm-fixture/node_modules/worker-tool");
 	const capture = beginCapture();
 	runWithCapture(capture, () => {
 		recordExternalToolFiles([
-			"file:///app/node_modules/worker-tool/dist/bundle.js",
-			"file:///app/node_modules/worker-tool/lib/dep.js",
+			pathToFileURL(path.join(toolDir, "dist", "bundle.js")).href,
+			pathToFileURL(path.join(toolDir, "lib", "dep.js")).href,
 		]);
 	});
 	const files = endCapture(capture);
