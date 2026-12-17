@@ -761,6 +761,72 @@ test.serial("recordToolFiles: re-recording the same set after an in-session cont
 			"an in-session content change to a re-recorded tool moves the digest");
 	});
 
+test.serial("refreshToolContentSignature: a nearer lookup position filling in on disk moves the digest",
+	async (t) => {
+		// The reviewer's case: resolution flips to a nearer copy while every recorded file stays byte-
+		// identical. The recorder tracks the nearer node_modules/<pkg>/package.json lookup position (absent
+		// now), so when a copy appears there the warm re-read folds its bytes and the digest moves.
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ui5-toolcontent-"));
+		t.teardown(() => fs.rm(dir, {recursive: true, force: true}));
+		const toolFile = path.join(dir, "node_modules", "dep", "index.js");
+		await fs.mkdir(path.dirname(toolFile), {recursive: true});
+		await fs.writeFile(toolFile, "v1");
+		// A nearer lookup position that is empty now (where a nested copy of "dep" could later be installed).
+		const nearerPosition = path.join(dir, "node_modules", "host", "node_modules", "dep", "package.json");
+
+		const base = new BuildStageCache("test.project", "testTask", false);
+		await base.recordToolFiles([toolFile, nearerPosition]);
+		const restored = BuildStageCache.fromCache({
+			projectName: "test.project", stageId: "testTask", stepBased: false,
+			projectRequests: base.toCacheObjects()[0], dependencyRequests: base.toCacheObjects()[1],
+			toolContentRequests: base.toCacheObjects()[5],
+		});
+		const sig = restored.getToolContentSignature();
+
+		// Position still absent: the digest is stable and the stage is not flagged.
+		await restored.refreshToolContentSignature();
+		t.is(restored.getToolContentSignature(), sig, "an absent nearer position keeps the digest stable");
+		t.false(restored.hasNewOrModifiedCacheEntries(), "no change, so the stage is not flagged");
+
+		// A nearer copy appears at the lookup position, displacing the recorded one, while toolFile is
+		// untouched. The digest must move even though every previously-recorded file is byte-identical.
+		await fs.mkdir(path.dirname(nearerPosition), {recursive: true});
+		await fs.writeFile(nearerPosition, `{"name":"dep","version":"2.0.0"}`);
+		await restored.refreshToolContentSignature();
+
+		t.not(restored.getToolContentSignature(), sig,
+			"a nearer copy appearing at a tracked lookup position moves the digest");
+		t.true(restored.hasNewOrModifiedCacheEntries(), "the moved digest flags the stage");
+	});
+
+test.serial("recordToolFiles: an absent nearer lookup position does not force a record-path recompute",
+	async (t) => {
+		// The stat-baseline reuse check must treat a position that was absent and is still absent as a match,
+		// so a re-executing stage whose tools are unchanged is not needlessly recomputed by the mere presence
+		// of nearer lookup positions in the tracked set.
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ui5-toolcontent-"));
+		t.teardown(() => fs.rm(dir, {recursive: true, force: true}));
+		const toolFile = path.join(dir, "node_modules", "dep", "index.js");
+		await fs.mkdir(path.dirname(toolFile), {recursive: true});
+		await fs.writeFile(toolFile, "v1");
+		const nearerPosition = path.join(dir, "node_modules", "host", "node_modules", "dep", "package.json");
+
+		const base = new BuildStageCache("test.project", "testTask", false);
+		await base.recordToolFiles([toolFile, nearerPosition]);
+		const restored = BuildStageCache.fromCache({
+			projectName: "test.project", stageId: "testTask", stepBased: false,
+			projectRequests: base.toCacheObjects()[0], dependencyRequests: base.toCacheObjects()[1],
+			toolContentRequests: base.toCacheObjects()[5],
+		});
+		t.false(restored.hasNewOrModifiedCacheEntries(), "a freshly restored stage is clean");
+
+		// Re-record the same set (position still absent, toolFile unchanged): the reuse check matches, so no
+		// recompute and the stage stays clean.
+		await restored.recordToolFiles([toolFile, nearerPosition]);
+		t.false(restored.hasNewOrModifiedCacheEntries(),
+			"an unchanged set with a still-absent candidate is not recomputed");
+	});
+
 test("toCacheObjects/fromCache: persists the digest and per-file stat baseline", async (t) => {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ui5-toolcontent-"));
 	t.teardown(() => fs.rm(dir, {recursive: true, force: true}));

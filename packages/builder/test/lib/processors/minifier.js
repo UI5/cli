@@ -121,7 +121,7 @@ ${SOURCE_MAPPING_URL}=test.controller.js.map`;
 	t.true(taskUtilMock.recordToolDependencies.callCount >= 1,
 		"taskUtil#recordToolDependencies got called to report the worker tool files");
 	const reportedToolFiles = taskUtilMock.recordToolDependencies.getCall(0).args[0];
-	t.true(reportedToolFiles.some((url) => /\/node_modules\/terser\//.test(url)),
+	t.true(reportedToolFiles.some((r) => /\/node_modules\/terser\//.test(r.url)),
 		"the reported set contains terser files");
 	t.true(reportedToolFiles.length > 1,
 		"more than a single entry is reported, so terser is tracked at subtree level, not version level");
@@ -168,7 +168,7 @@ myFunc();
 	t.true(standardTaskUtil.recordToolDependencies.callCount >= 1,
 		"the standard task received a tool report despite the earlier custom-task pool reuse");
 	const reported = standardTaskUtil.recordToolDependencies.getCall(0).args[0];
-	t.true(reported.some((url) => /\/node_modules\/terser\//.test(url)),
+	t.true(reported.some((r) => /\/node_modules\/terser\//.test(r.url)),
 		"the report contains terser files");
 	t.true(reported.length > 1,
 		"the standard task gets terser's subtree, not just the entry, despite the earlier pool reuse");

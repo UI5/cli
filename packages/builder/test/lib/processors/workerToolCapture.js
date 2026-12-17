@@ -29,12 +29,14 @@ function runProbe(entry) {
 test("captures the tool subtree resolved in the worker realm and returns it on every read", async (t) => {
 	const {first, second} = await runProbe(fixtureEntry);
 
-	t.true(first.some((url) => url.endsWith("/probe-tool/index.js")),
+	t.true(first.some((r) => r.url.endsWith("/probe-tool/index.js")),
 		"the tool entry resolved in the worker is captured");
-	t.true(first.some((url) => url.endsWith("/probe-tool/lib/dep.js")),
+	t.true(first.some((r) => r.url.endsWith("/probe-tool/lib/dep.js")),
 		"a transitive file the tool requires is captured, so the subtree is tracked, not just the entry");
-	t.true(first.every((url) => url.startsWith("file:") && url.includes("/node_modules/")),
+	t.true(first.every((r) => r.url.startsWith("file:") && r.url.includes("/node_modules/")),
 		"only file: URLs under node_modules are captured");
+	t.true(first.every((r) => "specifier" in r && "parentURL" in r),
+		"each resolution carries its specifier and importer so the recorder can fold nearer lookup positions");
 
 	t.deepEqual(second, first,
 		"a second read returns the same set: the accumulator is not consumed, so a later reader " +

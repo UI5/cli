@@ -69,16 +69,18 @@ test.serial("a resolution outside any capture scope is not recorded", (t) => {
 	t.deepEqual(files, [], "a resolution fired outside the capture scope is not attributed to it");
 });
 
-test("recordExternalToolFiles adds reported file: URLs to the active capture, folding package.json", (t) => {
-	// A worker tool reports the file: URLs it resolved in its own realm; recordExternalToolFiles injects
-	// them into the active capture as if the main-thread hook had seen them, so a subtree (entry + a deeper
-	// file) is tracked, not just the entry.
+test("recordExternalToolFiles adds reported resolutions to the active capture, folding package.json", (t) => {
+	// A worker tool reports the resolutions it made in its own realm; recordExternalToolFiles injects them
+	// into the active capture as if the main-thread hook had seen them, so a subtree (entry + a deeper file)
+	// is tracked, not just the entry. Relative specifiers here isolate this from the candidate logic.
 	const toolDir = path.resolve(dirname, "nm-fixture/node_modules/worker-tool");
+	const entryUrl = pathToFileURL(path.join(toolDir, "dist", "bundle.js")).href;
+	const depUrl = pathToFileURL(path.join(toolDir, "lib", "dep.js")).href;
 	const capture = beginCapture();
 	runWithCapture(capture, () => {
 		recordExternalToolFiles([
-			pathToFileURL(path.join(toolDir, "dist", "bundle.js")).href,
-			pathToFileURL(path.join(toolDir, "lib", "dep.js")).href,
+			{url: entryUrl, parentURL: undefined, specifier: "worker-tool"},
+			{url: depUrl, parentURL: entryUrl, specifier: "./lib/dep.js"},
 		]);
 	});
 	const files = endCapture(capture);
@@ -91,10 +93,89 @@ test("recordExternalToolFiles adds reported file: URLs to the active capture, fo
 		"the package's package.json is folded in like any observed resolution");
 });
 
+test("recordExternalToolFiles folds the nearer lookup-position package.json for a bare specifier", (t) => {
+	// A bare specifier walks node_modules, so a nearer copy could displace the resolved one. The positions
+	// probed-and-empty (here host-tool's own node_modules) are folded as absent package.json paths, so a
+	// copy appearing there later moves the digest even though the recorded files are unchanged.
+	const nm = path.resolve(dirname, "nm-fixture/node_modules");
+	const resolvedUrl = pathToFileURL(path.join(nm, "worker-tool", "dist", "bundle.js")).href;
+	const importerUrl = pathToFileURL(path.join(nm, "host-tool", "index.js")).href;
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		recordExternalToolFiles([{url: resolvedUrl, parentURL: importerUrl, specifier: "worker-tool"}]);
+	});
+	const files = endCapture(capture);
+
+	t.true(files.some((f) =>
+		f.endsWith(path.join("host-tool", "node_modules", "worker-tool", "package.json"))),
+	"the nearer node_modules/<pkg>/package.json lookup position is folded");
+});
+
+test("recordExternalToolFiles folds no candidate for a relative specifier", (t) => {
+	// A relative specifier is pinned to its parent's directory and cannot be node_modules-displaced.
+	const nm = path.resolve(dirname, "nm-fixture/node_modules");
+	const resolvedUrl = pathToFileURL(path.join(nm, "worker-tool", "lib", "dep.js")).href;
+	const importerUrl = pathToFileURL(path.join(nm, "worker-tool", "index.js")).href;
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		recordExternalToolFiles([{url: resolvedUrl, parentURL: importerUrl, specifier: "./lib/dep.js"}]);
+	});
+	const files = endCapture(capture);
+
+	t.false(files.some((f) => f.split(`${path.sep}node_modules${path.sep}`).length > 2),
+		"no nearer lookup position (a nested node_modules path) is folded for a relative specifier");
+});
+
+test("recordExternalToolFiles folds no candidate when the importer is unknown", (t) => {
+	// Without a parentURL (an entry resolution) the probe positions are unknown, so no candidate is folded.
+	const nm = path.resolve(dirname, "nm-fixture/node_modules");
+	const resolvedUrl = pathToFileURL(path.join(nm, "worker-tool", "dist", "bundle.js")).href;
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		recordExternalToolFiles([{url: resolvedUrl, parentURL: undefined, specifier: "worker-tool"}]);
+	});
+	const files = endCapture(capture);
+
+	t.false(files.some((f) => f.split(`${path.sep}node_modules${path.sep}`).length > 2),
+		"no nearer lookup position (a nested node_modules path) is folded without an importer");
+});
+
+test("recordExternalToolFiles folds no candidate for a subpath-imports specifier", (t) => {
+	// A package's own "imports" map specifier (#internal) does not walk node_modules for a package, so it
+	// gets no nearer lookup position even though it is neither relative nor scheme-prefixed.
+	const nm = path.resolve(dirname, "nm-fixture/node_modules");
+	const resolvedUrl = pathToFileURL(path.join(nm, "worker-tool", "lib", "internal.js")).href;
+	const importerUrl = pathToFileURL(path.join(nm, "host-tool", "index.js")).href;
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		recordExternalToolFiles([{url: resolvedUrl, parentURL: importerUrl, specifier: "#internal"}]);
+	});
+	const files = endCapture(capture);
+
+	t.false(files.some((f) => f.split(`${path.sep}node_modules${path.sep}`).length > 2),
+		"no nearer lookup position is folded for a #imports specifier");
+});
+
+test("recordExternalToolFiles skips a malformed entry without a string url", (t) => {
+	// Reports cross a realm boundary (a worker), so a malformed entry must not reach endCapture and throw.
+	const nm = path.resolve(dirname, "nm-fixture/node_modules");
+	const goodUrl = pathToFileURL(path.join(nm, "worker-tool", "dist", "bundle.js")).href;
+	const capture = beginCapture();
+	runWithCapture(capture, () => {
+		recordExternalToolFiles([{parentURL: undefined, specifier: "worker-tool"}, {url: goodUrl}]);
+	});
+	const files = endCapture(capture);
+
+	t.true(files.some((f) => f.endsWith(path.join("worker-tool", "dist", "bundle.js"))),
+		"the well-formed entry is still recorded");
+	t.notThrows(() => endCapture(capture), "a malformed entry does not reach endCapture");
+});
+
 test("recordExternalToolFiles outside any capture scope is a no-op", (t) => {
 	// Mirrors the hook: a resolution reported with no active scope has nowhere to go and is dropped.
 	const capture = beginCapture();
-	recordExternalToolFiles(["file:///app/node_modules/worker-tool/dist/bundle.js"]);
+	recordExternalToolFiles([{url: "file:///app/node_modules/worker-tool/dist/bundle.js",
+		parentURL: undefined, specifier: "worker-tool"}]);
 	const files = endCapture(capture);
 
 	t.deepEqual(files, [], "a report fired outside the capture scope is not attributed to it");

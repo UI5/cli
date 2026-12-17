@@ -22,7 +22,10 @@ import {isMainThread} from "node:worker_threads";
  */
 
 let hookInstalled = false;
-const capturedToolFiles = new Set();
+// Observed resolutions in this realm, keyed by url+parentURL+specifier so a repeated resolution is recorded
+// once. Each value is {url, parentURL, specifier}: the project recorder needs the specifier and importer to
+// fold a bare specifier's nearer lookup positions, not just the resolved url.
+const capturedResolutions = new Map();
 
 /**
  * Installs the resolve hook in the current realm, unless this is the main thread. Idempotent.
@@ -49,7 +52,9 @@ export function installToolCaptureHook() {
 			const result = nextResolve(specifier, context);
 			if (typeof result?.url === "string" && result.url.startsWith("file:") &&
 				result.url.includes("/node_modules/")) {
-				capturedToolFiles.add(result.url);
+				const parentURL = context?.parentURL;
+				capturedResolutions.set(`${result.url}\0${parentURL}\0${specifier}`,
+					{url: result.url, parentURL, specifier});
 			}
 			return result;
 		},
@@ -57,7 +62,7 @@ export function installToolCaptureHook() {
 }
 
 /**
- * Returns all tool files captured in this worker realm so far. Does not clear the accumulator.
+ * Returns all tool resolutions captured in this worker realm so far. Does not clear the accumulator.
  *
  * A pooled worker is long-lived and shared across executions, and across tasks: the shared minifier/theme
  * pool can be reused by a custom task before the standard task runs. The captured set is therefore kept for
@@ -69,9 +74,12 @@ export function installToolCaptureHook() {
  * again; the set is stable afterwards and re-returning it is cheap. The main thread's growing-only record
  * folds the repeated set idempotently.
  *
+ * Each entry is `{url, parentURL, specifier}`, so the project recorder can fold a bare specifier's
+ * nearer `node_modules/<pkg>` lookup positions, not just the resolved file.
+ *
  * @private
- * @returns {string[]} The captured `file:` URLs
+ * @returns {Array<{url: string, parentURL: (string|undefined), specifier: string}>} The captured resolutions
  */
 export function getCapturedToolFiles() {
-	return [...capturedToolFiles];
+	return [...capturedResolutions.values()];
 }

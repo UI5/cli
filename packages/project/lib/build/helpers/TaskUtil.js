@@ -294,24 +294,29 @@ class TaskUtil {
 	}
 
 	/**
-	 * Report external tool files a task loaded in a realm the main-thread build-cache recorder cannot
+	 * Report external tool resolutions a task made in a realm the main-thread build-cache recorder cannot
 	 * observe, so their content is folded into the stage's tool-content signature. A task that offloads a
 	 * tool to a worker thread (the realm's module resolutions are invisible here) captures the tool's
-	 * resolved <code>file:</code> URLs in that realm and passes them here, so a change to the tool or any of
-	 * its transitive dependencies invalidates the stage instead of serving a stale cache hit.
+	 * resolutions in that realm and passes them here, so a change to the tool or any of its transitive
+	 * dependencies invalidates the stage instead of serving a stale cache hit.
+	 *
+	 * Each resolution carries the resolved <code>file:</code> URL plus the <code>specifier</code> and
+	 * importer <code>parentURL</code>, so a bare specifier also gets its nearer lookup positions
+	 * tracked (a closer install that would displace it moves the digest).
 	 *
 	 * Only effective while the task's build-cache capture window is open (during task execution); a call
-	 * outside it is a no-op. The reported files are unioned into the stage's recorded tool set and never
-	 * shrink it, matching how the main-thread hook records in-process tool loads.
+	 * outside it is a no-op. The reported resolutions are unioned into the stage's recorded tool set and
+	 * never shrink it, matching how the main-thread hook records in-process tool loads.
 	 *
 	 * This method is internal to the standard tasks. It is intentionally absent from the custom task
 	 * interface; tracking a custom task's own worker tool is a separate follow-up (CPOUI5FOUNDATION-1396).
 	 *
-	 * @param {string[]} fileUrls Resolved <code>file:</code> URLs of the tool files observed in the other realm
+	 * @param {Array<{url: string, parentURL: (string|undefined), specifier: (string|undefined)}>} resolutions
+	 *   Tool resolutions observed in the other realm
 	 * @private
 	 */
-	recordToolDependencies(fileUrls) {
-		recordExternalToolFiles(fileUrls);
+	recordToolDependencies(resolutions) {
+		recordExternalToolFiles(resolutions);
 	}
 
 	/**
