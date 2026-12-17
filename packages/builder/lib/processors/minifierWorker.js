@@ -1,5 +1,5 @@
 import workerpool from "workerpool";
-import {installToolCaptureHook, takeCapturedToolFiles} from "./workerToolCapture.js";
+import {installToolCaptureHook, getCapturedToolFiles} from "./workerToolCapture.js";
 
 // Install the tool-capture hook before terser loads. terser is imported dynamically (not statically) inside
 // execMinification so its module graph resolves after the hook is in place and the worker can report the
@@ -47,8 +47,8 @@ const copyrightCommentsAndBundleCommentPattern = /copyright|\(c\)(?:[0-9]+|\s+[0
  * @param {string} parameters.resourcePath
  * @param {object} parameters.sourceMapOptions
  * @returns {Promise<object>} Resolves with <code>{result, toolFiles}</code>: the terser minify result and
- * 	the tool files captured in this worker realm (empty after the first execution, see
- * 	{@link module:@ui5/builder/processors/workerToolCapture.takeCapturedToolFiles})
+ * 	the tool files captured in this worker realm (the full subtree once terser has loaded, see
+ * 	{@link module:@ui5/builder/processors/workerToolCapture.getCapturedToolFiles})
  */
 export default async function execMinification({
 	filename,
@@ -77,7 +77,7 @@ export default async function execMinification({
 			},
 			sourceMap: sourceMapOptions
 		});
-		return {result, toolFiles: takeCapturedToolFiles()};
+		return {result, toolFiles: getCapturedToolFiles()};
 	} catch (err) {
 		// Note: err.filename contains the debug-name
 		throw new Error(

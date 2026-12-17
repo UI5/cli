@@ -95,9 +95,10 @@ async function buildThemeResources(themeResources, combo, compress, taskUtil) {
 			threadMessageHandler.endCommunication(port1);
 			// Fold the less-openui5 files the worker resolved (its subtree) into the stage's tool-content
 			// signature, so a less-openui5 change, including a transitive-dependency bump, invalidates the
-			// cache. The worker reports them once per realm. A later call reports an empty set. The method is
-			// absent when a custom task calls with a limited taskUtil interface. The
-			// import.meta.resolve("less-openui5") floor then keeps version-level tracking.
+			// cache. The worker returns the full subtree on every call. The shared pool may be reused by a
+			// custom task first, so the report is not consumed on read. The method is absent when a custom
+			// task calls with a limited taskUtil interface. The import.meta.resolve("less-openui5") floor then
+			// keeps version-level tracking.
 			taskUtil.recordToolDependencies?.(toolFiles);
 			return resources;
 		}))

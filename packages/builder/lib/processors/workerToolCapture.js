@@ -57,18 +57,21 @@ export function installToolCaptureHook() {
 }
 
 /**
- * Returns the tool files captured since the last call and clears the accumulator.
+ * Returns all tool files captured in this worker realm so far. Does not clear the accumulator.
  *
- * A pooled worker is long-lived and handles many executions, but a module loads only once per realm, so the
- * resolve hook fires for the tool's subtree on the first execution and not again. Returning the set once and
- * clearing it means the first execution reports the subtree and later executions report an empty array. The
- * main thread's growing-only record treats an empty report as "nothing new", never a shrink.
+ * A pooled worker is long-lived and shared across executions, and across tasks: the shared minifier/theme
+ * pool can be reused by a custom task before the standard task runs. The captured set is therefore kept for
+ * the worker's lifetime and returned in full on every execution, so whichever task reads it, in whatever
+ * order, receives the complete subtree. Clearing on read would let the first reader consume it: a custom
+ * task (whose taskUtil has no reporting method, so it discards the report) could then leave the following
+ * standard task with an empty set, dropping the subtree back to version level and missing a transitive bump.
+ * A module loads once per realm, so the hook fires for the tool's subtree on the first execution and not
+ * again; the set is stable afterwards and re-returning it is cheap. The main thread's growing-only record
+ * folds the repeated set idempotently.
  *
  * @private
  * @returns {string[]} The captured `file:` URLs
  */
-export function takeCapturedToolFiles() {
-	const files = [...capturedToolFiles];
-	capturedToolFiles.clear();
-	return files;
+export function getCapturedToolFiles() {
+	return [...capturedToolFiles];
 }

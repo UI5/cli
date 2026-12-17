@@ -26,7 +26,7 @@ function runProbe(entry) {
 	});
 }
 
-test("captures the tool subtree resolved in the worker realm and reports once", async (t) => {
+test("captures the tool subtree resolved in the worker realm and returns it on every read", async (t) => {
 	const {first, second} = await runProbe(fixtureEntry);
 
 	t.true(first.some((url) => url.endsWith("/probe-tool/index.js")),
@@ -36,6 +36,7 @@ test("captures the tool subtree resolved in the worker realm and reports once", 
 	t.true(first.every((url) => url.startsWith("file:") && url.includes("/node_modules/")),
 		"only file: URLs under node_modules are captured");
 
-	t.deepEqual(second, [],
-		"a second take reports nothing: the module is cached and the accumulator was cleared (report-once)");
+	t.deepEqual(second, first,
+		"a second read returns the same set: the accumulator is not consumed, so a later reader " +
+		"(e.g. a standard task after a custom task reused the pool) still receives the full subtree");
 });

@@ -67,10 +67,10 @@ function getPool(taskUtil) {
 async function minifyInWorker(options, taskUtil) {
 	const {result, toolFiles} = await getPool(taskUtil).exec("execMinification", [options]);
 	// Fold the terser files the worker resolved (its subtree) into the stage's tool-content signature, so a
-	// terser change, including a transitive-dependency bump, invalidates the cache. The worker reports them
-	// once per realm. A later call reports an empty set, which the recorder treats as "nothing new". The
-	// method is absent when a custom task calls this processor with a limited taskUtil interface. The
-	// import.meta.resolve("terser") floor then keeps version-level tracking.
+	// terser change, including a transitive-dependency bump, invalidates the cache. The worker returns the
+	// full subtree on every call. The shared pool may be reused by a custom task first, so the report is not
+	// consumed on read. The method is absent when a custom task calls this processor with a limited taskUtil
+	// interface. The import.meta.resolve("terser") floor then keeps version-level tracking.
 	taskUtil.recordToolDependencies?.(toolFiles);
 	return result;
 }
