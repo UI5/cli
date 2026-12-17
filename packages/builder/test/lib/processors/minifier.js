@@ -55,9 +55,14 @@ ${SOURCE_MAPPING_URL}=test.controller.js.map`;
 	t.deepEqual(await sourceMapResource.getString(), expectedSourceMap, "Correct source map content");
 });
 
-test("Basic minifier with taskUtil and useWorkers: true", async (t) => {
+// Serial: the worker-pool tests share a module-level pool in minifier.js. The worker captures terser's
+// subtree on first load and returns it on every exec (getCapturedToolFiles does not clear). Running this
+// first on a fresh pool keeps the assertion simple, and its cleanup terminates the pool before the
+// saturation test below enqueues 50 execs across every worker.
+test.serial("Basic minifier with taskUtil and useWorkers: true", async (t) => {
 	const taskUtilMock = {
-		registerCleanupTask: sinon.stub()
+		registerCleanupTask: sinon.stub(),
+		recordToolDependencies: sinon.stub()
 	};
 	const content = `/*!
  * \${copyright}
@@ -110,12 +115,73 @@ ${SOURCE_MAPPING_URL}=test.controller.js.map`;
 	// Call to registerCleanupTask indicates worker pool was used
 	t.is(taskUtilMock.registerCleanupTask.callCount, 1, "taskUtil#registerCleanupTask got called once");
 
+	// The worker reports the terser files it resolved in its realm (its subtree), which the task folds into
+	// the stage's tool-content signature so a terser change, including a transitive-dependency bump,
+	// invalidates the cache. A fresh worker pool resolves the subtree on this first execution.
+	t.true(taskUtilMock.recordToolDependencies.callCount >= 1,
+		"taskUtil#recordToolDependencies got called to report the worker tool files");
+	const reportedToolFiles = taskUtilMock.recordToolDependencies.getCall(0).args[0];
+	t.true(reportedToolFiles.some((r) => /\/node_modules\/terser\//.test(r.url)),
+		"the reported set contains terser files");
+	t.true(reportedToolFiles.length > 1,
+		"more than a single entry is reported, so terser is tracked at subtree level, not version level");
+
 	// Ensure to call cleanup task so that workerpool is terminated - otherwise the test will time out!
 	const cleanupTask = taskUtilMock.registerCleanupTask.getCall(0).args[0];
 	await cleanupTask();
 });
 
-test("Basic minifier with taskUtil and unexpected termination of the workerpool", async (t) => {
+test.serial("Worker tool report survives a custom-task pool reuse before the standard task", async (t) => {
+	// Regression guard: the shared minifier pool can be warmed by a custom task before the standard minify
+	// task runs. A custom task's taskUtil has no recordToolDependencies (the method is intentionally absent
+	// from the custom-task interface), so it cannot report the subtree. The worker must not consume its
+	// capture on read, or the custom task would drain it and leave the standard task with only terser's
+	// entry, missing a transitive/source-map dependency bump.
+	const content = `function myFunc(myArg) {
+	return myArg;
+}
+myFunc();
+`;
+	const makeResource = () => createResource({path: "/test.controller.js", string: content});
+
+	// Custom task warms the pool first, with no way to report.
+	const customTaskUtil = {registerCleanupTask: sinon.stub()};
+	await minifier({
+		resources: [makeResource()],
+		taskUtil: customTaskUtil,
+		options: {useWorkers: true}
+	});
+	t.is(customTaskUtil.recordToolDependencies, undefined,
+		"the custom task has no reporting method, mirroring the custom-task interface");
+
+	// Standard task runs on the SAME (now warm) pool and must still receive terser's full subtree.
+	const standardTaskUtil = {
+		registerCleanupTask: sinon.stub(),
+		recordToolDependencies: sinon.stub()
+	};
+	await minifier({
+		resources: [makeResource()],
+		taskUtil: standardTaskUtil,
+		options: {useWorkers: true}
+	});
+
+	t.true(standardTaskUtil.recordToolDependencies.callCount >= 1,
+		"the standard task received a tool report despite the earlier custom-task pool reuse");
+	const reported = standardTaskUtil.recordToolDependencies.getCall(0).args[0];
+	t.true(reported.some((r) => /\/node_modules\/terser\//.test(r.url)),
+		"the report contains terser files");
+	t.true(reported.length > 1,
+		"the standard task gets terser's subtree, not just the entry, despite the earlier pool reuse");
+
+	// Terminate the pool via whichever taskUtil it was registered on (the custom one, which created it).
+	for (const mock of [customTaskUtil, standardTaskUtil]) {
+		if (mock.registerCleanupTask.callCount) {
+			await mock.registerCleanupTask.getCall(0).args[0]();
+		}
+	}
+});
+
+test.serial("Basic minifier with taskUtil and unexpected termination of the workerpool", async (t) => {
 	const taskUtilMock = {
 		registerCleanupTask: sinon.stub().callsFake((cb) => {
 			// Terminate the workerpool in a timeout, so that
