@@ -58,12 +58,12 @@
 		"chalk": "^6.0.1",
 		"data-with-position": "^0.5.0",
 		"import-local": "^3.2.0",
-		"js-yaml": "^5.5.0",
+		"js-yaml": "^5.6.0",
 		"open": "^11.0.4",
 		"pretty-hrtime": "^1.0.3",
 		"semver": "^7.8.6",
 		"update-notifier": "^7.3.1",
-		"yargs": "^18.2.0",
+		"yargs": "^18.2.1",
 		"yesno": "^0.4.0"
 	},
 	"devDependencies": {
