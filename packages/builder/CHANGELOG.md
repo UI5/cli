@@ -4,6 +4,24 @@ This project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html
 
 A list of unreleased changes can be found [here](https://github.com/SAP/ui5-builder/compare/v4.0.11...HEAD).
 
+## [5.0.0-alpha.17](https://github.com/UI5/cli/compare/builder-v5.0.0-alpha.16...builder-v5.0.0-alpha.17) (2026-12-22)
+
+
+### Features
+
+* Add framework object to sap-ui-version.json ([#1681](https://github.com/UI5/cli/issues/1681)) ([2e9c8b4](https://github.com/UI5/cli/commit/2e9c8b4021b2b852595ba966b746e445b05bbffb))
+* **project:** Track external tool dependencies in the build cache ([#1706](https://github.com/UI5/cli/issues/1706)) ([b3a07a6](https://github.com/UI5/cli/commit/b3a07a659928d447255e10b657cbe9dc554f1b42))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @ui5/fs bumped from ^5.0.0-alpha.16 to ^5.0.0-alpha.17
+    * @ui5/logger bumped from ^5.0.0-alpha.16 to ^5.0.0-alpha.17
+  * devDependencies
+    * @ui5/project bumped from ^5.0.0-alpha.16 to ^5.0.0-alpha.17
+
 ## [5.0.0-alpha.16](https://github.com/UI5/cli/compare/builder-v5.0.0-alpha.15...builder-v5.0.0-alpha.16) (2026-11-16)
 
 
