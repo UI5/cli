@@ -47,6 +47,20 @@ test("delegates untracked members unchanged", (t) => {
 	t.true(taskUtil.setTag.calledOnceWithExactly("resource", "tag", true), "setTag delegates to the target");
 });
 
+test("recordToolDependencies passes through untracked", (t) => {
+	const {taskUtil, sinon} = t.context;
+	taskUtil.recordToolDependencies = sinon.stub();
+	const monitored = new MonitoredTaskUtil(taskUtil);
+
+	const urls = ["file:///app/node_modules/terser/dist/bundle.min.js"];
+	monitored.recordToolDependencies(urls);
+
+	t.true(taskUtil.recordToolDependencies.calledOnceWithExactly(urls),
+		"the call delegates to the underlying taskUtil");
+	t.deepEqual(monitored.getInputRecording(), [],
+		"reporting tool dependencies is a write, not a tracked input");
+});
+
 test("records getEnv reads", (t) => {
 	const monitored = new MonitoredTaskUtil(t.context.taskUtil);
 
