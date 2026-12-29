@@ -144,6 +144,11 @@ export default function defineTask({
 					const [resource, dbgResource] = await Promise.all([
 						workspace.byPath(resourcePath), workspace.byPath(dbgPath),
 					]);
+					if (!resource || !dbgResource) {
+						const missingPath = !resource ? resourcePath : dbgPath;
+						throw new Error(
+							`Cannot tag debug pair: resource ${missingPath} no longer exists in the workspace.`);
+					}
 					taskUtil.setTag(resource, taskUtil.STANDARD_TAGS.HasDebugVariant);
 					taskUtil.setTag(dbgResource, taskUtil.STANDARD_TAGS.IsDebugVariant);
 				}
