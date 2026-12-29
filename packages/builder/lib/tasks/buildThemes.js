@@ -73,25 +73,34 @@ async function buildThemeInWorker(taskUtil, options, transferList) {
 async function buildThemeResources(themeResources, combo, compress, taskUtil) {
 	const useWorkers = !process.env.UI5_CLI_NO_WORKERS && !!taskUtil;
 	if (useWorkers) {
-		// less-openui5 runs only in the worker thread, a realm the main-thread tool-dependency recorder
-		// cannot observe. Resolve it here on the main thread, within the task's capture window, so the
-		// recorder records its entry (and folds in its package.json), moving the stage signature on a
-		// less-openui5 version bump. The resolve does not load less-openui5; the heavy work stays in the
-		// worker.
+		// Version-level floor. The standard buildThemes task runs with the full taskUtil, so less-openui5's
+		// full subtree is folded via taskUtil.recordToolDependencies below and this resolve is redundant for
+		// it. It only does real work if a caller invokes this task with an interfaced taskUtil that has no
+		// recordToolDependencies (a custom task importing the public buildThemes task): the worker's report is
+		// then discarded, and this main-thread resolve still fires the recorder's hook inside the capture
+		// window and records less-openui5's entry (and folds in its package.json), so a version bump moves the
+		// stage signature. The resolve does not load less-openui5. The heavy work stays in the worker.
 		import.meta.resolve("less-openui5");
 		const threadMessageHandler = new FsMainThreadInterface(fsInterface(combo));
 		const processedResources = await Promise.all(themeResources.map(async (themeRes) => {
 			const {port1, port2} = new MessageChannel();
 			threadMessageHandler.startCommunication(port1);
 
-			const result = await buildThemeInWorker(taskUtil, {
+			const {resources, toolFiles} = await buildThemeInWorker(taskUtil, {
 				fsInterfacePort: port2,
 				themeResources: await serializeResources([themeRes]),
 				options: {compress},
 			}, [port2]);
 
 			threadMessageHandler.endCommunication(port1);
-			return result;
+			// Fold the less-openui5 files the worker resolved (its subtree) into the stage's tool-content
+			// signature, so a less-openui5 change, including a transitive-dependency bump, invalidates the
+			// cache. The worker returns the full subtree on every call. The shared pool may be reused by a
+			// custom task first, so the report is not consumed on read. The method is absent when a custom
+			// task calls with a limited taskUtil interface. The import.meta.resolve("less-openui5") floor then
+			// keeps version-level tracking.
+			taskUtil.recordToolDependencies?.(toolFiles);
+			return resources;
 		}))
 			.then((resources) => Array.prototype.concat.apply([], resources))
 			.then(deserializeResources);

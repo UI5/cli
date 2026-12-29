@@ -1,6 +1,12 @@
 import workerpool from "workerpool";
 import {createResource} from "@ui5/fs/resourceFactory";
 import {Buffer} from "node:buffer";
+import {installToolCaptureHook, getCapturedToolFiles} from "./workerToolCapture.js";
+
+// Install the tool-capture hook before less-openui5 loads. themeBuilder.js (which statically imports
+// less-openui5) is imported dynamically inside execThemeBuild, after this runs, so the hook observes the
+// less-openui5 subtree and the worker can report it back to the main thread for build-cache tracking.
+installToolCaptureHook();
 
 /**
  * Task to build library themes.
@@ -14,7 +20,10 @@ import {Buffer} from "node:buffer";
  * @param {object[]} parameters.themeResources Input array of Uint8Array transferable objects
  * 	that are the less sources to build upon. By nature those are @ui5/fs/Resource.
  * @param {object} parameters.options Less compiler options
- * @returns {Promise<object[]>} Resolves with the resulting array of Uint8Array transferable objects
+ * @returns {Promise<object>} Resolves with <code>{resources, toolFiles}</code>: the resulting array of
+ * 	Uint8Array transferable objects and the tool files captured in this worker realm (the full subtree once
+ * 	less-openui5 has loaded, see
+ * 	{@link module:@ui5/builder/processors/workerToolCapture.getCapturedToolFiles})
  */
 export default async function execThemeBuild({
 	fsInterfacePort,
@@ -34,7 +43,7 @@ export default async function execThemeBuild({
 		options
 	});
 
-	return serializeResources(result);
+	return {resources: await serializeResources(result), toolFiles: getCapturedToolFiles()};
 }
 
 /**

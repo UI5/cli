@@ -89,8 +89,13 @@ function toolStatsMatch(current, baseline) {
 	for (const filePath of currentPaths) {
 		const now = current[filePath];
 		const was = baseline[filePath];
-		// A null (a file that could not be statted) on either side never matches, so a missing file always
-		// forces a recompute.
+		// A nearer-lookup-position path recorded as expected-absent (null on both sides) is a stable part of
+		// the digest, not a change, so it matches. A null on only one side is a real signal: a recorded file
+		// that was deleted (was a tuple, now null), or a nearer copy that just appeared (was null, now a
+		// tuple). Both force a recompute.
+		if (now === null && was === null) {
+			continue;
+		}
 		if (!now || !was || !isDeepStrictEqual(now, was)) {
 			return false;
 		}
@@ -452,9 +457,14 @@ export default class BuildStageCache {
 	 * preserving writer or a coarse-mtime filesystem keeps the tuple identical across an in-place same-size
 	 * edit), and a stale tool served from cache is silent. This matches {@link isResourceUnchanged}, which
 	 * also treats the content hash as the authority and never trusts the stat tuple on its own. The recorded
-	 * tool set is small for every shipped task (the large tool trees are tracked at version level: entry +
-	 * package.json), so the re-read is a few milliseconds per stage. The stage is flagged for persistence only when the
-	 * digest actually moved, so an unchanged tool does not churn the cache.
+	 * set size tracks what the stage loaded: an in-process tool or a worker tool (terser, less-openui5) is
+	 * tracked at subtree level, plus a nearer-lookup-position package.json per node_modules level
+	 * between each bare resolution's importer and its base (mostly absent, so a failed read), while jsdoc
+	 * stays at version level (entry + package.json). The re-read is sequential to stay under the open-file-
+	 * descriptor limit on a big tree; its cost therefore scales with subtree size and node_modules depth,
+	 * measured at roughly ten-plus milliseconds per worker-tool stage, and it falls only on the cache-hit
+	 * path where the stage is otherwise skipped. The stage is flagged for persistence only when the digest
+	 * actually moved, so an unchanged tool does not churn the cache.
 	 *
 	 * @public
 	 * @returns {Promise<void>}

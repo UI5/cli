@@ -70,7 +70,7 @@ function ensureHookInstalled() {
 			// Only file: resolutions are tool candidates; node: builtins and other schemes are skipped.
 			const capture = captureStore.getStore();
 			if (capture && typeof result?.url === "string" && result.url.startsWith("file:")) {
-				capture.add(result.url);
+				addResolution(capture, {url: result.url, parentURL: context.parentURL, specifier});
 			}
 			return result;
 		},
@@ -149,6 +149,36 @@ export function runWithCapture(capture, fn) {
 }
 
 /**
+ * Adds externally observed tool resolutions to the capture scope currently running, as if the resolve hook
+ * had seen them. A build task whose tool loads in a realm the main-thread hook cannot observe (a worker
+ * thread) captures the tool's resolutions in that realm and reports them back here, so the stage's
+ * tool-content signature covers the tool's subtree rather than only its main-thread-resolved entry.
+ *
+ * Each reported resolution carries the resolved `file:` URL plus the `specifier` and importer `parentURL`,
+ * so a bare specifier gets the same nearer-lookup folding ({@link nearerLookupPackageJsonUrls})
+ * the main-thread hook applies. The resulting URLs are the same shape the hook records, so {@link
+ * endCapture} filters and folds them identically. A call outside any capture scope is a no-op, the same as
+ * a resolution the hook sees outside a scope.
+ *
+ * Internal to the standard-task tool tracking: reached only through
+ * {@link @ui5/project/build/helpers/TaskUtil#recordToolDependencies}. The input shape (resolution objects,
+ * not plain URL strings) is part of that internal contract.
+ *
+ * @private
+ * @param {Array<{url: string, parentURL: (string|undefined), specifier: (string|undefined)}>} resolutions
+ *   Resolutions observed outside this realm (e.g. reported by a worker)
+ */
+export function recordExternalToolFiles(resolutions) {
+	const capture = captureStore.getStore();
+	if (!capture) {
+		return;
+	}
+	for (const resolution of resolutions) {
+		addResolution(capture, resolution);
+	}
+}
+
+/**
  * Derives the `package.json` URL of the package a tool file belongs to.
  *
  * The resolver reads a package's `package.json` as metadata, but the tool never `import`s it, so it is
@@ -172,6 +202,104 @@ function packageJsonUrlOf(fileUrl) {
 	}
 	const afterMarker = markerStart + marker.length;
 	return `${fileUrl.slice(0, afterMarker)}${packageName}/package.json`;
+}
+
+/**
+ * Whether a module specifier is a bare package specifier (e.g. `terser`, `@scope/pkg`, `pkg/sub`), as
+ * opposed to a relative (`./x`), absolute (`/x`), subpath-imports (`#internal`) or scheme-prefixed
+ * (`node:`, `file:`, a Windows drive `C:`) specifier. Only a bare specifier walks the `node_modules` chain,
+ * so only it can be displaced by a closer install (see {@link nearerLookupPackageJsonUrls}).
+ *
+ * @param {string} specifier The resolution's specifier
+ * @returns {boolean}
+ */
+function isBareSpecifier(specifier) {
+	if (typeof specifier !== "string" || specifier === "") {
+		return false;
+	}
+	// Relative, absolute, or a package's own "imports" subpath (#...): none walk node_modules for <pkg>.
+	if (specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("#")) {
+		return false;
+	}
+	// A scheme (node:, file:, http:) or a Windows drive letter (C:) is not a bare specifier.
+	return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(specifier);
+}
+
+/**
+ * The `package.json` URLs of the `node_modules/<pkg>` lookup positions that sit **nearer** to the importer
+ * than the one the specifier actually resolved to, i.e. the positions Node probed and found empty while
+ * walking up from the importer. If any of these later fills in (a version-incompatible nested install, an
+ * `overrides` change, a workspace reshuffle), the specifier would resolve to that nearer copy instead, even
+ * though every recorded file stays byte-identical. Folding these (absent) `package.json` paths into the
+ * tracked set lets the content digest notice such a displacement: an absent position folds a stable
+ * `<missing>` marker, and a copy appearing there folds its bytes and moves the digest.
+ *
+ * `parentURL` is used only to locate these nearer positions, not to attribute the resolution to a task
+ * (attribution is the {@link AsyncLocalStorage} scope). Over-enumeration is harmless (an absent position
+ * never fires), so the walk does not replicate Node's full resolution rules; it must only not miss a level
+ * between the importer and the resolved package's base.
+ *
+ * This assumes npm's nested-hoisting layout, where the importer sits under the directory that holds the
+ * winning `node_modules`. In layouts where the importer and the resolved package live in separate subtrees
+ * (pnpm's `.pnpm` store, a symlinked or `file:`-linked tool, cross-workspace hoisting), `parentURL` is not
+ * under the base and no positions are emitted; such a tool keeps only version-level protection (its entry
+ * and `package.json`). A nearer install that would displace it there is not tracked. Documented limitation.
+ *
+ * @param {string} [parentURL] The importing module's file: URL, or undefined for an entry resolution
+ * @param {string} resolvedUrl The resolved file: URL (under a node_modules)
+ * @returns {string[]} The nearer `package.json` lookup-position file: URLs, or an empty array
+ */
+function nearerLookupPackageJsonUrls(parentURL, resolvedUrl) {
+	if (typeof parentURL !== "string" || !parentURL.startsWith("file:")) {
+		return [];
+	}
+	const marker = "/node_modules/";
+	const markerStart = resolvedUrl.lastIndexOf(marker);
+	const packageName = packageNameOf(resolvedUrl);
+	if (markerStart === -1 || !packageName) {
+		return [];
+	}
+	// The directory that holds the winning node_modules (the resolved package's base). Nearer positions are
+	// the node_modules dirs below this one, between the importer and here.
+	const base = resolvedUrl.slice(0, markerStart);
+	const positions = [];
+	let dir = parentURL.slice(0, Math.max(parentURL.lastIndexOf("/"), 0));
+	// Walk up from the importer's directory while still strictly below the base, emitting a position at
+	// each level. A node_modules directory itself is never a lookup base, so skip it.
+	while (dir.length > base.length && dir.startsWith(`${base}/`)) {
+		if (!dir.endsWith("/node_modules")) {
+			positions.push(`${dir}/node_modules/${packageName}/package.json`);
+		}
+		const nextSlash = dir.lastIndexOf("/");
+		if (nextSlash <= 0) {
+			break;
+		}
+		dir = dir.slice(0, nextSlash);
+	}
+	return positions;
+}
+
+/**
+ * Adds a single observed resolution to a capture set: the resolved file, plus, for a bare specifier, the
+ * nearer `node_modules/<pkg>/package.json` lookup positions a closer install could resolve to instead
+ * ({@link nearerLookupPackageJsonUrls}).
+ *
+ * @param {Set<string>} capture The capture set
+ * @param {{url: string, parentURL: (string|undefined), specifier: (string|undefined)}} resolution
+ *   The observed resolution
+ */
+function addResolution(capture, {url, parentURL, specifier}) {
+	// Boundary guard: a resolution may be reported from another realm (a worker). Ignore a malformed entry
+	// without a string url, so a bad report cannot reach endCapture's packageNameOf and throw.
+	if (typeof url !== "string") {
+		return;
+	}
+	capture.add(url);
+	if (isBareSpecifier(specifier)) {
+		for (const position of nearerLookupPackageJsonUrls(parentURL, url)) {
+			capture.add(position);
+		}
+	}
 }
 
 /**

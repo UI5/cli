@@ -27,7 +27,10 @@ function getPool(taskUtil) {
 		log.verbose(`Creating workerpool with up to ${maxWorkers} workers (available CPU cores: ${osCpus})`);
 		const workerPath = fileURLToPath(new URL("./minifierWorker.js", import.meta.url));
 		pool = workerpool.pool(workerPath, {
-			workerType: "auto",
+			// Pin to a real worker thread. Subtree capture (workerToolCapture.js) no-ops whenever
+			// node:worker_threads reports isMainThread, which a child-process worker does, so "auto"
+			// could silently drop the terser subtree from the stage signature.
+			workerType: "thread",
 			maxWorkers
 		});
 		taskUtil.registerCleanupTask((force) => {
@@ -62,7 +65,14 @@ function getPool(taskUtil) {
 }
 
 async function minifyInWorker(options, taskUtil) {
-	return getPool(taskUtil).exec("execMinification", [options]);
+	const {result, toolFiles} = await getPool(taskUtil).exec("execMinification", [options]);
+	// Fold the terser files the worker resolved (its subtree) into the stage's tool-content signature, so a
+	// terser change, including a transitive-dependency bump, invalidates the cache. The worker returns the
+	// full subtree on every call. The shared pool may be reused by a custom task first, so the report is not
+	// consumed on read. The method is absent when a custom task calls this processor with a limited taskUtil
+	// interface. The import.meta.resolve("terser") floor then keeps version-level tracking.
+	taskUtil.recordToolDependencies?.(toolFiles);
+	return result;
 }
 
 async function extractAndRemoveSourceMappingUrl(resource) {
@@ -176,16 +186,21 @@ export default async function({
 			// TaskUtil is required for worker support
 			throw new Error(`Minifier: Option 'useWorkers' requires a taskUtil instance to be provided`);
 		}
-		// terser runs only in the worker thread, a realm the main-thread tool-dependency recorder cannot
-		// observe. Resolve it here on the main thread, within the task's capture window, so the recorder
-		// records terser's entry (and folds in its package.json), moving the stage signature on a terser
-		// version bump. The resolve does not load terser; the heavy work stays in the worker.
+		// Version-level floor for the custom-task path. A standard task receives terser's full subtree from
+		// the worker, folded via taskUtil.recordToolDependencies in minifyInWorker, so for it this resolve is
+		// redundant. A custom task calls this processor with the interfaced taskUtil, which has no
+		// recordToolDependencies, so the worker's report is discarded. This main-thread resolve still fires
+		// the recorder's hook inside the task's capture window and records terser's entry (and folds in its
+		// package.json), so a terser version bump moves the stage signature for that custom task. The resolve
+		// does not load terser. The heavy work stays in the worker.
 		import.meta.resolve("terser");
 		minify = minifyInWorker;
 	} else {
 		// Do not use workerpool. The processor runs in this (main) thread, so the dynamic import below loads
-		// terser on the main thread, within the task's capture window, and the recorder observes it directly.
-		minify = (await import("./minifierWorker.js")).default;
+		// terser on the main thread, within the task's capture window, and the recorder observes it directly
+		// (no need for the worker's toolFiles report, which is discarded here).
+		const execMinification = (await import("./minifierWorker.js")).default;
+		minify = async (options) => (await execMinification(options)).result;
 	}
 
 	return Promise.all(resources.map(async (resource) => {
