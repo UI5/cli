@@ -258,3 +258,29 @@ for (const scenario of resourceCases) {
 		}
 	});
 }
+
+for (const missingPath of [nonDebug, debug]) {
+	// These tests cover a scenario where one member of a debug/non-debug pair
+	// disappears before tagging. It should throw an error and not attempt to
+	// tag or minify the incomplete pair.
+
+	test(`minify: Pair member ${missingPath} disappears before tagging`, async (t) => {
+		const {minify, workspace, taskUtil, minifierStub} = t.context;
+		const {resources} = setup(t, [nonDebug, debug]);
+		const context = {workspace, taskUtil};
+		const [step] = minify({pattern: "/resources/**/*.js", excludes: [nonDebug, debug]}).steps;
+		const keys = await step.keys(context);
+
+		t.is(keys.length, 1, "The existing pair is scheduled for tagging");
+		// Simulate a deletion:
+		resources.delete(missingPath);
+
+		await t.throwsAsync(step.each(keys[0], context), {
+			instanceOf: Error,
+			message: `Cannot tag debug pair: resource ${missingPath} no longer exists in the workspace.`
+		});
+		t.false(taskUtil.setTag.called, "Neither member is tagged when the pair is incomplete");
+		t.false(workspace.write.called, "No resources are written");
+		t.false(minifierStub.called, "The pair is not minified");
+	});
+}
